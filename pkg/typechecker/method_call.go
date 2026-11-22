@@ -176,6 +176,7 @@ func (tc *TypeChecker) tryInferImportedModuleMethodCall(mc *ast.MethodCallExpres
 			funcDecl.Parameters[i].Mutable,
 			ident.Value+"."+methodName,
 			mc.Pos(),
+			i,
 		)
 	}
 	tc.clearBorrows(mc.Arguments)
@@ -235,7 +236,7 @@ func (tc *TypeChecker) tryInferMethodEnumVariantCall(mc *ast.MethodCallExpressio
 						arg,
 					)
 				}
-				tc.checkCallArgMove(arg, fieldTypes[i], false, mc.Method.Value, mc.Pos())
+				tc.checkCallArgMove(arg, fieldTypes[i], false, mc.Method.Value, mc.Pos(), i)
 			}
 		}
 	} else if len(mc.Arguments) > 0 {

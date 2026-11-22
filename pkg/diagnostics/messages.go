@@ -34,10 +34,11 @@ var catalog = map[DiagnosticCode]MessageTemplate{
 	ErrMutBorrowImmutable: {LevelError, "cannot mutably borrow immutable variable '{varName}'", ""},
 
 	// Type errors (E03xx)
-	ErrTypeMismatch:    {LevelError, "type mismatch: expected {expected}, got {got}", ""},
-	ErrUnknownType:     {LevelError, "undefined type: {name}", ""},
-	ErrGenericMismatch: {LevelError, "generic type mismatch: expected {expected}, got {got}", ""},
-	ErrVecSizeMismatch: {LevelError, "vector size mismatch: expected {expected}, got {got}", ""},
+	ErrTypeMismatch:       {LevelError, "type mismatch: expected {expected}, got {got}", ""},
+	ErrUnknownType:        {LevelError, "undefined type: {name}", ""},
+	ErrGenericMismatch:    {LevelError, "generic type mismatch: expected {expected}, got {got}", ""},
+	ErrVecSizeMismatch:    {LevelError, "vector size mismatch: expected {expected}, got {got}", ""},
+	ErrMatchNotExhaustive: {LevelError, "missing match arm {arm}", "add an arm for every variant"},
 
 	// Function errors (E04xx)
 	ErrArgumentCount:     {LevelError, "function '{name}' expects {expected} argument(s), but got {got}", ""},
@@ -111,6 +112,7 @@ var catalogTitles = map[DiagnosticCode]string{
 	ErrUnknownType:         "unknown type",
 	ErrGenericMismatch:     "generic type mismatch",
 	ErrVecSizeMismatch:     "vector size mismatch",
+	ErrMatchNotExhaustive:  "missing match arm",
 	ErrArgumentCount:       "argument count mismatch",
 	ErrArgumentType:        "argument type mismatch",
 	ErrReturnType:          "return type mismatch",

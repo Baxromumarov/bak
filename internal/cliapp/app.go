@@ -8,6 +8,7 @@ import (
 	"github.com/baxromumarov/bak/internal/buildinfo"
 	"github.com/baxromumarov/bak/internal/cli"
 	commandpkg "github.com/baxromumarov/bak/internal/cli/commands"
+	"github.com/baxromumarov/bak/pkg/packages"
 )
 
 // Execute parses CLI args and dispatches to the registered command set.
@@ -26,6 +27,21 @@ func Execute(rawArgs []string, stdout io.Writer) error {
 	registry.Register(commandpkg.NewDoctorCommand(service))
 	registry.Register(commandpkg.NewExplainCommand(service))
 	registry.Register(commandpkg.NewReplCommand(service))
+	registry.Register(commandpkg.NewFetchCommand(service))
+
+	project := ctx.Project
+	if project == "" {
+		if root := packages.FindProjectRoot(ctx.WorkingDir); packages.HasManifest(root) {
+			project = root
+		}
+	}
+	packages.SetMode(packages.Mode{
+		Project:  project,
+		CacheDir: ctx.CacheDir,
+		Offline:  ctx.Offline,
+		Frozen:   ctx.Frozen,
+	})
+	defer packages.SetMode(packages.Mode{})
 
 	if shouldShowHelp(commandArgs) {
 		printHelp(stdout, commandArgs)
@@ -105,6 +121,7 @@ func printHelp(w io.Writer, args []string) {
 		"  build [-o out] <file>  Build a native executable",
 		"  check <file>           Parse and typecheck a source file",
 		"  test [path]            Run Bak tests",
+		"  fetch                  Install modules from bak.mod into the cache",
 		"  repl                   Start the interactive REPL",
 		"  doctor                 Check local toolchain health",
 		"  explain <code>         Explain a diagnostic code",
@@ -118,6 +135,10 @@ func printHelp(w io.Writer, args []string) {
 		"  --allow-net",
 		"  --allow-fs-mutate",
 		"  --allow-all",
+		"  --project <dir>",
+		"  --cache <dir>",
+		"  --offline",
+		"  --frozen",
 		"  --exec-timeout <duration>",
 		"  --exec-max-output-bytes <bytes>",
 	}
@@ -199,6 +220,16 @@ var commandHelp = map[string][]string{
 		"Usage:",
 		"  bak help",
 		"  bak help <command>",
+	},
+	"fetch": {
+		"bak fetch",
+		"",
+		"Usage:",
+		"  bak [--project dir] [--cache dir] fetch",
+		"",
+		"Reads bak.mod, verifies each exact revision, and installs it into the package cache.",
+		"bak.lock records the source, revision, digest, and dependency graph.",
+		"Use --offline and --frozen to build from that lock and cache.",
 	},
 	"version": {
 		"bak version",

@@ -20,6 +20,7 @@ const (
 	EscapePassedToCall      EscapeReason = "passed_to_call"
 	EscapeStoredInAggregate EscapeReason = "stored_in_aggregate"
 	EscapeBorrowedForCall   EscapeReason = "borrow_of_frame"
+	EscapeDeferredCapture   EscapeReason = "deferred_capture"
 )
 
 // AllocDecision is the allocation chosen for a binding. It is a compiler
@@ -449,6 +450,9 @@ func (an *escapeAnalyzer) walkStmt(stmt ast.Statement) {
 			an.walkBlock(c.Body)
 		}
 	case *ast.DeferStatement:
+		for _, id := range ast.FreeIdentifiers(s.Body) {
+			an.markLocalsInExpr(id, EscapeDeferredCapture)
+		}
 		an.walkBlock(s.Body)
 	case *ast.PanicStatement:
 		an.walkExpr(s.Message)
@@ -528,6 +532,13 @@ func (an *escapeAnalyzer) walkExpr(expr ast.Expression) {
 		for _, v := range e.Values {
 			an.noteStoredBorrow(v, EscapeStoredInAggregate)
 			an.walkExpr(v)
+		}
+	case *ast.MatchExpression:
+		an.walkExpr(e.Value)
+		for _, arm := range e.Arms {
+			if arm != nil {
+				an.walkExpr(arm.Body)
+			}
 		}
 	case *ast.BorrowExpression:
 		an.walkExpr(e.Value)

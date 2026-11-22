@@ -16,13 +16,20 @@ Companion usage guide for recently expanded helpers:
   - `readFile`, `writeFile`, `appendFile`
   - `exists`, `isFile`, `isDir`
   - `remove`, `mkdir`, `readDir`
+  - borrowed counterparts `readFileAt`, `writeFileAt`, `appendFileAt`, `existsAt`, `isFileAt`, `isDirAt`, `removeAt`, `mkdirAt`, `readDirAt`
   - path helpers like `join`, `base`, `dir`, `ext`
+- Ownership:
+  - a path is inspected, never retained. `remove` and `mkdir` change the filesystem and still only read the path string
+  - `*At` functions borrow `&string` and do not clone the path bytes
+  - by-value functions delegate to the borrowed function and consume the caller's path. Call `*At` when the same owned path is reused
 - Error model:
   - fallible filesystem operations return `Result<..., string>`
+  - read errors are `cannot read <path>`
+  - other fallible errors keep the host text and append the path
   - predicates return `bool`
 - Limits:
-  - destructive operations may be rejected by permission policy
-  - filesystem reads and writes are subject to the runtime permission policy
+  - `writeFile`, `appendFile`, `remove`, and `mkdir` require `--allow-fs-mutate`
+  - filesystem reads do not require that flag
 
 ## `std/os`
 - Supported now:

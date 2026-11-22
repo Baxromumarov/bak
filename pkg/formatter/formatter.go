@@ -1127,6 +1127,26 @@ func (p *printer) printExpression(expr ast.Expression, parentPrec int) {
 		p.write("(")
 		p.printExpression(e.Value, precLowest)
 		p.write(")")
+	case *ast.MatchExpression:
+		p.write("match ")
+		p.printExpression(e.Value, precLowest)
+		p.write(" {")
+		p.newline()
+		p.indent++
+		for _, arm := range e.Arms {
+			if arm == nil {
+				continue
+			}
+			p.flushCommentsBefore(arm.Pattern.Pos())
+			p.writeIndent()
+			p.printExpression(arm.Pattern, precLowest)
+			p.write(" -> ")
+			p.printExpression(arm.Body, precLowest)
+			p.newline()
+		}
+		p.indent--
+		p.writeIndent()
+		p.write("}")
 	}
 
 	if needsParens {

@@ -10,10 +10,16 @@ import (
 
 // inferType determines the type of an expression. It acts as a dispatcher,
 // delegating each expression kind to a dedicated helper.
-func (tc *TypeChecker) inferType(expr ast.Expression) ast.TypeExpression {
+func (tc *TypeChecker) inferType(expr ast.Expression) (typ ast.TypeExpression) {
 	if expr == nil {
 		return nil
 	}
+	defer func() {
+		if typ != nil {
+			tc.nodeTypes[expr] = typeToString(typ)
+			tc.resolvedTypes[expr] = typ
+		}
+	}()
 	switch e := expr.(type) {
 	case *ast.IntegerLiteral:
 		return &ast.SimpleType{Name: "int"}
@@ -65,6 +71,8 @@ func (tc *TypeChecker) inferType(expr ast.Expression) ast.TypeExpression {
 		return tc.inferDerefType(e)
 	case *ast.EnumVariantExpression:
 		return tc.inferEnumVariantType(e)
+	case *ast.MatchExpression:
+		return tc.inferMatchType(e)
 	default:
 		return nil
 	}

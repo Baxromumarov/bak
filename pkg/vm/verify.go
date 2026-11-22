@@ -88,7 +88,7 @@ func checkJumpTargets(fn *compiler.FunctionObj, insts []verifyInst, byPC map[int
 		var target int
 		var isJump bool
 		switch inst.op {
-		case compiler.OP_JMP:
+		case compiler.OP_JMP, compiler.OP_DEFER_BLOCK:
 			target = inst.next + readS16(code, inst.pc+1)
 			isJump = true
 		case compiler.OP_JMP_IF_FALSE, compiler.OP_JMP_IF_TRUE:
@@ -355,6 +355,10 @@ func applyInst(module *compiler.BytecodeModule, fn *compiler.FunctionObj, inst v
 			return nil, err
 		}
 		return fall(next), nil
+	case compiler.OP_DEFER_BLOCK:
+		return fall(stack), nil
+	case compiler.OP_DEFER_END:
+		return nil, nil
 	case compiler.OP_DEFER_METHOD:
 		idx := readU16(code, inst.pc+1)
 		argc := int(code[inst.pc+3])

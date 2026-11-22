@@ -15,6 +15,7 @@ type Local struct {
 	Owned bool
 	// Spec describes how to destroy the value stored in the slot.
 	Spec DropSpec
+	Cell bool // retained binding: slot stores {reference count, value}
 }
 
 // Scope represents a lexical scope with local variables.
@@ -148,6 +149,13 @@ func (s *EmitState) resetFunctionState() {
 	s.ResultOkTypes = make(map[string]ast.TypeExpression)
 	s.ResultErrTypes = make(map[string]ast.TypeExpression)
 	s.DeferStack = s.DeferStack[:0]
+	s.deferHdrOffset = 0
+	s.deferKindOffset = 0
+	s.deferCleanupJumps = nil
+	s.deferSites = nil
+	s.emittingDeferBody = false
+	s.deferBodyJumps = nil
+	s.deferCellNames = nil
 	s.terminated = false
 	s.consumeNext = false
 	s.placeConsume = false

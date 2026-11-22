@@ -1,6 +1,6 @@
 # Bak Roadmap
 
-Last updated: 2026-11-15
+Last updated: 2026-11-22
 
 This roadmap describes the recommended work after completing the ownership,
 typed-IR, destruction, backend-hardening, and tooling improvements merged into
@@ -27,7 +27,8 @@ workflow.
 | VM | Production execution path | `bak run`, `bak check`, and `bak test` on Linux/amd64 are the normative supported runtime path. |
 | Native backend | Linux/amd64 preview | Native has a reclaimable free-list allocator and parity coverage, but it is not yet the complete stable implementation of the v0.1 surface. |
 | Editor tooling | Stable | The CLI tools and LSP are stable. The local Zed integration provides syntax support, themes, snippets, formatting, diagnostics, and LSP features. |
-| Package manager | Not implemented | Imports resolve local source only; there is no manifest, lockfile, remote fetching, or installation command. |
+| Project packages | Staged local-source workflow | `bak.mod`, `bak.lock`, explicit `bak fetch`, content-addressed cache objects, offline mode, and frozen-lockfile verification are implemented for a local fixture source. Remote registries and source fetching remain unimplemented. |
+| v0.2 matching | Experimental | Version-gated exhaustive value-producing `match` supports owned enum and `Result` scrutinees. Borrowed matching remains explicitly unsupported pending a lifetime design. |
 | Runtime isolation | Not implemented | Capability flags prevent accidental privileged operations, but they are not an operating-system sandbox. |
 
 ## Completed Improvement Program
@@ -352,14 +353,11 @@ its safety contract believable.
 
 ## Immediate Next Ticket
 
-Create a **Native Ownership and Destruction Parity** milestone with this first
-issue:
+Add a Linux/amd64 integration test that builds the CLI, runs
+`examples/hello.bak` through the VM, builds a native executable from the
+same file, and compares their output. At revision `d779adc`, the VM succeeds
+and the public native build reports an unsupported `int8` conversion.
+The focused backend tests pass through a different entry point.
 
-> Add VM/native differential tests for drops of strings, vectors, structs,
-> enums, results, nested aggregates, overwritten assignments, loop exits, and
-> early returns; then implement or explicitly reject every native behavior
-> those tests reveal.
-
-This is the most direct continuation of the completed ownership and IR work.
-It improves the existing language without prematurely widening the frozen
-syntax surface.
+The reproduction, proposed fix criteria, and subsequent language and tooling
+priorities are in [What Bak should improve next](NEXT_LANGUAGE_IMPROVEMENTS.md).

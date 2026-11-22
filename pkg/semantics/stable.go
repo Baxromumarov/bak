@@ -94,6 +94,18 @@ func ValidateStable(program *ast.Program) []Violation {
 	for _, stmt := range program.Statements {
 		validateStatement(stmt, aliases, &violations)
 	}
+	if program.LanguageVersion != "0.2" {
+		ast.Walk(program, func(node ast.Node) {
+			match, ok := node.(*ast.MatchExpression)
+			if !ok || match == nil {
+				return
+			}
+			violations = append(violations, Violation{
+				Position: match.Pos(),
+				Message:  "match expressions require // bak:language 0.2",
+			})
+		})
+	}
 	ast.Walk(program, func(node ast.Node) {
 		if literal, ok := node.(*ast.FunctionLiteral); ok {
 			validateCallableReturn(literal.ReturnType, literal.Pos(), aliases, &violations)

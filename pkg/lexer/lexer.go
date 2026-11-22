@@ -40,6 +40,54 @@ func (l *Lexer) addError(pos sourcePos, msg string) {
 	l.errors = append(l.errors, strfmt.Named("lexer error at {Line}:{Column}: {msg}", "Line", pos.Line, "Column", pos.Column, "Msg", msg))
 }
 
+// Source returns the original input, including comments the scanner skips.
+func (l *Lexer) Source() string {
+	if l == nil {
+		return ""
+	}
+	return l.input
+}
+
+// Mark is a lexer position that a speculative parse can restore.
+type Mark struct {
+	position     int
+	readPosition int
+	ch           rune
+	line         int
+	column       int
+	errors       int
+}
+
+// Mark records the current scan position.
+func (l *Lexer) Mark() Mark {
+	if l == nil {
+		return Mark{}
+	}
+	return Mark{
+		position:     l.position,
+		readPosition: l.readPosition,
+		ch:           l.ch,
+		line:         l.line,
+		column:       l.column,
+		errors:       len(l.errors),
+	}
+}
+
+// Restore returns the lexer to a previous Mark.
+func (l *Lexer) Restore(mark Mark) {
+	if l == nil {
+		return
+	}
+	l.position = mark.position
+	l.readPosition = mark.readPosition
+	l.ch = mark.ch
+	l.line = mark.line
+	l.column = mark.column
+	if mark.errors >= 0 && mark.errors <= len(l.errors) {
+		l.errors = l.errors[:mark.errors]
+	}
+}
+
 // New creates a new Lexer for the given input
 func New(input string) *Lexer {
 	l := &Lexer{input: input, line: 1, column: 0}

@@ -71,10 +71,41 @@ func (r MoveReason) String() string {
 // package. It updates the package registry's Used map and, if available, the
 // module's TypeChecker env so that later finalization won't emit spurious unused warnings.
 type MoveInfo struct {
-	Line   int
-	Column int
-	Reason MoveReason
-	Detail string // e.g., function name that consumed it
+	ID         int
+	Line       int
+	Column     int
+	Reason     MoveReason
+	Detail     string // function name that consumed the value
+	ParamIndex int    // -1 when the consuming parameter is unknown
+	// Branch names the paths that moved the value when other paths did not.
+	Branch string
+}
+
+// recordMove assigns one stable identity to a consuming use and returns the
+// fact stored for later diagnostics.
+func (tc *TypeChecker) recordMove(expr ast.Expression, pos ast.Position, reason MoveReason, detail string) *MoveInfo {
+	id := 0
+	if expr != nil {
+		if existing, ok := tc.moveIDs[expr]; ok {
+			id = existing
+		} else {
+			tc.nextMoveID++
+			id = tc.nextMoveID
+			if tc.moveIDs == nil {
+				tc.moveIDs = make(map[ast.Expression]int)
+			}
+			tc.moveIDs[expr] = id
+		}
+		tc.moveExpressions[expr] = true
+	}
+	return &MoveInfo{
+		ID:         id,
+		Line:       pos.Line,
+		Column:     pos.Column,
+		Reason:     reason,
+		Detail:     detail,
+		ParamIndex: tc.moveParamIndex,
+	}
 }
 
 // BorrowInfo tracks where a borrow originated.
@@ -125,6 +156,9 @@ func (tc *TypeChecker) trackMoveFromExpression(expr ast.Expression, pos ast.Posi
 	if expr == nil {
 		return
 	}
+	if tc.rejectsDeferredMove(expr, pos) {
+		return
+	}
 
 	switch e := expr.(type) {
 	case *ast.Identifier:
@@ -158,14 +192,7 @@ func (tc *TypeChecker) trackMoveFromExpression(expr ast.Expression, pos ast.Posi
 
 			return
 		}
-		// Mark as moved
-		tc.env.MarkMovedWithInfo(e.Value, &MoveInfo{
-			Line:   pos.Line,
-			Column: pos.Column,
-			Reason: reason,
-			Detail: detail,
-		})
-		tc.moveExpressions[expr] = true
+		tc.env.MarkMovedWithInfo(e.Value, tc.recordMove(expr, pos, reason, detail))
 
 	case *ast.MutableIdentifier:
 		// Check if the variable's type is a Copy type
@@ -199,13 +226,7 @@ func (tc *TypeChecker) trackMoveFromExpression(expr ast.Expression, pos ast.Posi
 			return
 		}
 
-		tc.env.MarkMovedWithInfo(e.Value, &MoveInfo{
-			Line:   pos.Line,
-			Column: pos.Column,
-			Reason: reason,
-			Detail: detail,
-		})
-		tc.moveExpressions[expr] = true
+		tc.env.MarkMovedWithInfo(e.Value, tc.recordMove(expr, pos, reason, detail))
 
 	case *ast.BorrowExpression:
 		// Borrows don't move - they're explicit borrows
@@ -251,8 +272,7 @@ func (tc *TypeChecker) trackMoveFromExpression(expr ast.Expression, pos ast.Posi
 					tc.errorUseAfterMoveAt(formatOwnershipPlace(root, path), pos, info)
 					return
 				}
-				tc.env.MarkPartMoved(root, path, &MoveInfo{Line: pos.Line, Column: pos.Column, Reason: reason, Detail: detail})
-				tc.moveExpressions[expr] = true
+				tc.env.MarkPartMoved(root, path, tc.recordMove(expr, pos, reason, detail))
 			}
 		}
 	case *ast.IndexExpression:
@@ -268,8 +288,7 @@ func (tc *TypeChecker) trackMoveFromExpression(expr ast.Expression, pos ast.Posi
 					tc.errorUseAfterMoveAt(formatOwnershipPlace(root, path), pos, info)
 					return
 				}
-				tc.env.MarkPartMoved(root, path, &MoveInfo{Line: pos.Line, Column: pos.Column, Reason: reason, Detail: detail})
-				tc.moveExpressions[expr] = true
+				tc.env.MarkPartMoved(root, path, tc.recordMove(expr, pos, reason, detail))
 			}
 		}
 	}

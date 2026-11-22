@@ -50,6 +50,14 @@ type Compiler struct {
 	escapeByFunction map[string]*FunctionEscapeSummary
 	currentEscape    *FunctionEscapeSummary
 	typedIR          *sharedir.Module
+	// inDeferBody compiles return as the end of the deferred body. The body
+	// shares the enclosing frame, so a return must not unwind the function.
+	inDeferBody bool
+	// deferKeepLocals is the number of locals that were live when a defer
+	// was registered in the current function. Those slots stay occupied
+	// until the function unwinds, because deferred bodies run after the
+	// normal scope-exit drops would have popped them.
+	deferKeepLocals int
 }
 
 // Local represents a local variable in the current scope.
@@ -61,6 +69,7 @@ type Local struct {
 	BorrowLike    bool
 	HeapCell      bool
 	MutableParam  bool
+	Dead          bool
 	EscapeReasons []EscapeReason
 }
 
@@ -155,13 +164,14 @@ func (c *Compiler) CompileWithIR(program *ast.Program, module sharedir.Module) (
 	return c.module, nil
 }
 
-func (c *Compiler) restoreCompilerState(fn *FunctionObj, locals []Local, scopeDepth, loopStart int, loopBreaks []int, loopDepths []int) {
+func (c *Compiler) restoreCompilerState(fn *FunctionObj, locals []Local, scopeDepth, loopStart int, loopBreaks []int, loopDepths []int, deferKeepLocals int) {
 	c.currentFn = fn
 	c.locals = locals
 	c.scopeDepth = scopeDepth
 	c.loopStart = loopStart
 	c.loopBreaks = loopBreaks
 	c.loopDepths = loopDepths
+	c.deferKeepLocals = deferKeepLocals
 }
 
 func (c *Compiler) ensureInitFn() {
@@ -199,10 +209,12 @@ func (c *Compiler) compileGlobalInits(program *ast.Program) error {
 	oldLoopStart := c.loopStart
 	oldLoopBreaks := c.loopBreaks
 	oldLoopDepths := c.loopDepths
-	defer c.restoreCompilerState(oldFn, oldLocals, oldDepth, oldLoopStart, oldLoopBreaks, oldLoopDepths)
+	oldDeferKeep := c.deferKeepLocals
+	defer c.restoreCompilerState(oldFn, oldLocals, oldDepth, oldLoopStart, oldLoopBreaks, oldLoopDepths, oldDeferKeep)
 
 	c.currentFn = c.initFn
 	c.locals = []Local{}
+	c.deferKeepLocals = 0
 	c.scopeDepth = 0
 	c.loopStart = -1
 	c.loopBreaks = nil
@@ -373,6 +385,7 @@ func (c *Compiler) compileFunction(fd *ast.FunctionDecl) error {
 	c.currentEscape = AnalyzeFunctionDeclEscapes(fd)
 	c.escapeByFunction[fd.Name.Value] = c.currentEscape
 	c.locals = []Local{}
+	c.deferKeepLocals = 0
 	c.scopeDepth = 0
 
 	// Add parameters as locals
@@ -418,9 +431,10 @@ func (c *Compiler) compileFunctionLiteral(fl *ast.FunctionLiteral) error {
 	oldLoopStart := c.loopStart
 	oldLoopBreaks := c.loopBreaks
 	oldLoopDepths := c.loopDepths
+	oldDeferKeep := c.deferKeepLocals
 	oldEscape := c.currentEscape
 	defer func() {
-		c.restoreCompilerState(oldFn, oldLocals, oldScopeDepth, oldLoopStart, oldLoopBreaks, oldLoopDepths)
+		c.restoreCompilerState(oldFn, oldLocals, oldScopeDepth, oldLoopStart, oldLoopBreaks, oldLoopDepths, oldDeferKeep)
 		c.currentEscape = oldEscape
 	}()
 
@@ -429,6 +443,7 @@ func (c *Compiler) compileFunctionLiteral(fl *ast.FunctionLiteral) error {
 	c.currentEscape = AnalyzeFunctionLiteralEscapes(name, fl)
 	c.escapeByFunction[name] = c.currentEscape
 	c.locals = []Local{}
+	c.deferKeepLocals = 0
 	c.scopeDepth = 0
 	c.loopStart = -1
 	c.loopBreaks = nil
@@ -455,7 +470,7 @@ func (c *Compiler) compileFunctionLiteral(fl *ast.FunctionLiteral) error {
 	// Add function to module
 	fnIdx := c.module.AddFunction(fn)
 
-	c.restoreCompilerState(oldFn, oldLocals, oldScopeDepth, oldLoopStart, oldLoopBreaks, oldLoopDepths)
+	c.restoreCompilerState(oldFn, oldLocals, oldScopeDepth, oldLoopStart, oldLoopBreaks, oldLoopDepths, oldDeferKeep)
 	c.currentEscape = oldEscape
 
 	// Emit OP_GET_FUNC to load the function reference
@@ -496,9 +511,10 @@ func (c *Compiler) compileImplMethod(typeName, receiverName string, method *ast.
 	oldLoopStart := c.loopStart
 	oldLoopBreaks := c.loopBreaks
 	oldLoopDepths := c.loopDepths
+	oldDeferKeep := c.deferKeepLocals
 	oldEscape := c.currentEscape
 	defer func() {
-		c.restoreCompilerState(oldFn, oldLocals, oldScopeDepth, oldLoopStart, oldLoopBreaks, oldLoopDepths)
+		c.restoreCompilerState(oldFn, oldLocals, oldScopeDepth, oldLoopStart, oldLoopBreaks, oldLoopDepths, oldDeferKeep)
 		c.currentEscape = oldEscape
 	}()
 
@@ -515,6 +531,7 @@ func (c *Compiler) compileImplMethod(typeName, receiverName string, method *ast.
 	c.currentEscape = AnalyzeMethodDeclEscapes(typeName, receiverName, method)
 	c.escapeByFunction[fnName] = c.currentEscape
 	c.locals = []Local{}
+	c.deferKeepLocals = 0
 	c.scopeDepth = 0
 	c.loopStart = -1
 	c.loopBreaks = nil
@@ -649,18 +666,74 @@ func (c *Compiler) compileDeferStatement(ds *ast.DeferStatement) error {
 	if ds.Body == nil {
 		return fmt.Errorf("defer expects a block")
 	}
-	fl := &ast.FunctionLiteral{
-		Token:      ds.Token,
-		Parameters: []*ast.Parameter{},
-		ReturnType: &ast.VoidType{Token: ds.Token},
-		Body:       ds.Body,
+	var captures []int
+	var moving []bool
+	var params []*ast.Parameter
+	for _, id := range ast.FreeIdentifiers(ds.Body) {
+		slot, local, ok := c.resolveLocalMeta(id.Value)
+		if !ok {
+			continue
+		}
+		// A deferred callback can run after this lexical scope has ended. The
+		// registration itself is definitive evidence that storage must be kept.
+		if !local.HeapCell && !local.MutableParam {
+			c.materializeRetainedLocalSlot(slot)
+			local = c.localBySlot(slot)
+		}
+		if local == nil || (!local.HeapCell && !local.MutableParam) {
+			return fmt.Errorf("defer capture %s has no retained storage", id.Value)
+		}
+		moves := c.deferCaptureMoves(ds.Body, id.Value)
+		captures = append(captures, slot)
+		moving = append(moving, moves)
+		if moves {
+			params = append(params, &ast.Parameter{Name: id, Type: &ast.SimpleType{Name: "any"}})
+		} else {
+			params = append(params, &ast.Parameter{Name: id, Mutable: true, Type: &ast.BorrowType{Inner: &ast.SimpleType{Name: "any"}}})
+		}
 	}
-	if err := c.compileExpression(fl); err != nil {
+	if len(captures) > 255 {
+		return fmt.Errorf("defer captures too many bindings")
+	}
+	fl := &ast.FunctionLiteral{Token: ds.Token, Parameters: params, ReturnType: &ast.VoidType{Token: ds.Token}, Body: ds.Body}
+	if err := c.compileFunctionLiteral(fl); err != nil {
 		return err
 	}
+	for i, slot := range captures {
+		if !moving[i] {
+			c.emitGetLocalRaw(slot)
+			continue
+		}
+		// Keep one copy as the deferred argument and clear the retained cell
+		// with the duplicate. The checker has made this source unavailable at
+		// the registration point.
+		c.emitGetLocalValue(slot)
+		c.emit(OP_DUP)
+		c.emitGetLocalRaw(slot)
+		c.emit(OP_STORE_DEREF)
+	}
 	c.emit(OP_DEFER)
-	c.emitByte(0)
+	c.emitByte(byte(len(captures)))
 	return nil
+}
+
+func (c *Compiler) deferCaptureMoves(body *ast.BlockStatement, name string) bool {
+	if c.typedIR == nil || body == nil {
+		return false
+	}
+	moves := false
+	ast.Walk(body, func(node ast.Node) {
+		if moves {
+			return
+		}
+		if id, ok := node.(*ast.Identifier); ok && id.Value == name && c.irMoves(id, name) {
+			moves = true
+		}
+		if id, ok := node.(*ast.MutableIdentifier); ok && id.Value == name && c.irMoves(id, name) {
+			moves = true
+		}
+	})
+	return moves
 }
 
 func (c *Compiler) compilePanicStatement(ps *ast.PanicStatement) error {
@@ -1025,6 +1098,18 @@ func (c *Compiler) compileConstStatement(cs *ast.ConstStatement) error {
 }
 
 func (c *Compiler) compileReturnStatement(rs *ast.ReturnStatement) error {
+	if c.inDeferBody {
+		if rs.ReturnValue != nil {
+			if _, ok := rs.ReturnValue.(*ast.VoidLiteral); !ok {
+				if err := c.compileExpression(rs.ReturnValue); err != nil {
+					return err
+				}
+				c.emit(OP_POP)
+			}
+		}
+		c.emit(OP_DEFER_END)
+		return nil
+	}
 	if rs.ReturnValue != nil {
 		// Check if it's a void literal
 		if _, ok := rs.ReturnValue.(*ast.VoidLiteral); ok {
@@ -1607,34 +1692,27 @@ func (c *Compiler) emitLoopCleanup() {
 		return
 	}
 	for _, v := range slices.Backward(c.locals) {
-		if v.Depth <= depth {
+		if v.Depth <= depth || v.Slot < c.deferKeepLocals {
 			break
 		}
 		c.emit(OP_DROP)
 	}
 }
 
-func (c *Compiler) irMoves(node ast.Node, name string) bool {
-	if c.typedIR == nil || node == nil {
+func (c *Compiler) irMoves(node ast.Node, _ string) bool {
+	if c.typedIR == nil {
 		return false
 	}
-	pos := node.Pos()
-	for _, fn := range c.typedIR.Functions {
-		if c.currentFn != nil && fn.Name != c.currentFn.Name {
-			continue
-		}
-		for _, block := range fn.Blocks {
-			for _, inst := range block.Instructions {
-				// The bytecode backend can take ownership of a complete local/global
-				// slot. Projected places (fields and indexes) are tracked by the
-				// typechecker, but must not clear the aggregate slot at runtime.
-				if inst.Op == sharedir.OpMove && inst.Place != nil && len(inst.Place.Projections) == 0 && inst.Place.Name == name && inst.Type != "unknown" && inst.Location.Line == pos.Line && inst.Location.Column == pos.Column {
-					return true
-				}
-			}
-		}
+	expr, ok := node.(ast.Expression)
+	if !ok {
+		return false
 	}
-	return false
+	switch expr.(type) {
+	case *ast.Identifier, *ast.MutableIdentifier:
+		return c.typedIR.Facts[expr].Move
+	default:
+		return false // A projection never takes the aggregate's slot.
+	}
 }
 
 func (c *Compiler) compileExpression(expr ast.Expression) (err error) {
@@ -1702,6 +1780,8 @@ func (c *Compiler) compileExpression(expr ast.Expression) (err error) {
 		return c.compileUnwrapExpression(e)
 	case *ast.FStringLiteral:
 		return c.compileFStringLiteral(e)
+	case *ast.MatchExpression:
+		return c.compileMatchExpression(e)
 	default:
 		return fmt.Errorf("unreachable expression type: %T", expr)
 	}
@@ -2195,10 +2275,22 @@ func (c *Compiler) beginScope() {
 
 func (c *Compiler) endScope() {
 	c.scopeDepth--
-	// Pop locals that are going out of scope
+	// Pop locals that are going out of scope. Locals registered with a defer
+	// stay in their slots: the deferred body runs at function exit and reads
+	// them before the frame is destroyed.
 	for len(c.locals) > 0 && c.locals[len(c.locals)-1].Depth > c.scopeDepth {
+		last := len(c.locals) - 1
+		if last < c.deferKeepLocals {
+			for i := range c.locals {
+				if c.locals[i].Depth > c.scopeDepth {
+					c.locals[i].Dead = true
+					c.locals[i].Depth = c.scopeDepth
+				}
+			}
+			return
+		}
 		c.emit(OP_DROP)
-		c.locals = c.locals[:len(c.locals)-1]
+		c.locals = c.locals[:last]
 	}
 }
 
@@ -2236,6 +2328,9 @@ func (c *Compiler) addParameterLocal(param *ast.Parameter) {
 
 func (c *Compiler) resolveLocal(name string) int {
 	for _, v := range slices.Backward(c.locals) {
+		if v.Dead {
+			continue
+		}
 		if v.Name == name {
 			return v.Slot
 		}
@@ -2245,6 +2340,9 @@ func (c *Compiler) resolveLocal(name string) int {
 
 func (c *Compiler) resolveLocalMeta(name string) (int, *Local, bool) {
 	for i := len(c.locals) - 1; i >= 0; i-- {
+		if c.locals[i].Dead {
+			continue
+		}
 		if c.locals[i].Name == name {
 			return c.locals[i].Slot, &c.locals[i], true
 		}
@@ -2318,6 +2416,22 @@ func (c *Compiler) materializeEscapingLocalSlot(slot int) {
 	c.emitGetLocalRaw(slot)
 	c.emit(OP_BORROW_STACK)
 	c.emitByte(1) // internal cell is mutable to support subsequent assignments
+	c.emit(OP_SET_LOCAL)
+	c.emitByte(byte(slot))
+	local.HeapCell = true
+}
+
+// materializeRetainedLocalSlot is the defer-specific counterpart to escape
+// promotion. It does not depend on the summary because registering a defer is
+// direct evidence that the binding must remain addressable until it runs.
+func (c *Compiler) materializeRetainedLocalSlot(slot int) {
+	local := c.localBySlot(slot)
+	if local == nil || local.HeapCell || local.BorrowLike {
+		return
+	}
+	c.emitGetLocalRaw(slot)
+	c.emit(OP_BORROW_STACK)
+	c.emitByte(1)
 	c.emit(OP_SET_LOCAL)
 	c.emitByte(byte(slot))
 	local.HeapCell = true

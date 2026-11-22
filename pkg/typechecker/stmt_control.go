@@ -31,8 +31,9 @@ func (tc *TypeChecker) checkIfStatement(is *ast.IfStatement) {
 	checkWithGuard(guardVar, guardState, func() {
 		tc.checkBlockStatement(is.Consequence)
 	})
-	if !tc.blockTerminates(is.Consequence) {
-		reaching = append(reaching, captureOwnershipBranch(conseqEnv, parentEnv))
+	thenReaches := !tc.blockTerminates(is.Consequence)
+	if thenReaches {
+		reaching = append(reaching, captureOwnershipBranch(conseqEnv, parentEnv).withLabel("then"))
 	}
 	tc.env = parentEnv
 
@@ -43,9 +44,11 @@ func (tc *TypeChecker) checkIfStatement(is *ast.IfStatement) {
 			tc.checkBlockStatement(is.Alternative)
 		})
 		if !tc.blockTerminates(is.Alternative) {
-			reaching = append(reaching, captureOwnershipBranch(altEnv, parentEnv))
+			reaching = append(reaching, captureOwnershipBranch(altEnv, parentEnv).withLabel("else"))
 		}
 		tc.env = parentEnv
+	} else if thenReaches {
+		reaching = append(reaching, ownershipBranch{label: "else"})
 	}
 	mergeOwnershipBranches(parentEnv, reaching...)
 }

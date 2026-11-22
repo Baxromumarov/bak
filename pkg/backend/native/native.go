@@ -23,6 +23,10 @@ type BuildOptions struct {
 	OnIR       func(*IRProgramSet)
 	TypedIR    *sharedir.Program
 	Registry   *packages.Registry // optional; defaults to packages.GlobalRegistry
+	// MoveLog, when set, receives the checker move identities this build
+	// applied while emitting consuming places. Tests use it to confirm the
+	// native emitter reads the same identity the checker recorded.
+	MoveLog *[]int
 }
 
 // ProgramWithPath holds a program along with its path-derived name
@@ -67,7 +71,8 @@ func BuildExecutableWithOptions(
 		registry = packages.GlobalRegistry
 	}
 
-	if err := ensureImportGraphLoaded(program, mainPath, registry); err != nil {
+	moduleNames, err := ensureImportGraphLoaded(program, mainPath, registry)
+	if err != nil {
 		return nil, err
 	}
 
@@ -92,8 +97,13 @@ func BuildExecutableWithOptions(
 			if violations := semantics.ValidateStable(pkg.Program); len(violations) > 0 {
 				return nil, fmt.Errorf("stable language violation in %s: %s", pkg.Path, violations[0].Error())
 			}
-			// Extract path-derived name from package path
-			pathName := extractPathName(pkg.Path)
+			// File imports use the resolved basename (lib.bak → lib). A project
+			// module import is only a name; its cache directory leaf is a
+			// revision, so the symbol prefix is that module name.
+			pathName := moduleNames[pkg.Path]
+			if pathName == "" {
+				pathName = extractPathName(pkg.Path)
+			}
 			allPrograms = append(allPrograms, ProgramWithPath{
 				Program:  pkg.Program,
 				PathName: pathName,
@@ -120,8 +130,10 @@ func BuildExecutableWithOptions(
 	return CompilePrograms(allPrograms, program, options)
 }
 
-func ensureImportGraphLoaded(program *ast.Program, mainPath string, registry *packages.Registry) error {
-	return loadProgramImports(program, mainPath, make(map[string]bool), registry)
+func ensureImportGraphLoaded(program *ast.Program, mainPath string, registry *packages.Registry) (map[string]string, error) {
+	names := make(map[string]string)
+	err := loadProgramImports(program, mainPath, make(map[string]bool), registry, names)
+	return names, err
 }
 
 func loadProgramImports(
@@ -129,6 +141,7 @@ func loadProgramImports(
 	currentPath string,
 	visited map[string]bool,
 	registry *packages.Registry,
+	names map[string]string,
 ) error {
 
 	for _, stmt := range program.Statements {
@@ -139,6 +152,7 @@ func loadProgramImports(
 				currentPath,
 				visited,
 				registry,
+				names,
 			); err != nil {
 				return err
 			}
@@ -150,6 +164,7 @@ func loadProgramImports(
 					currentPath,
 					visited,
 					registry,
+					names,
 				); err != nil {
 					return err
 				}
@@ -164,6 +179,7 @@ func loadImportedProgram(
 	currentPath string,
 	visited map[string]bool,
 	registry *packages.Registry,
+	names map[string]string,
 ) error {
 
 	resolvedPath := packages.ResolveImportPathFrom(importPath, currentPath)
@@ -171,25 +187,49 @@ func loadImportedProgram(
 		return fmt.Errorf("cannot resolve import path %q", importPath)
 	}
 
+	if _, set := names[resolvedPath]; !set {
+		names[resolvedPath] = nativeModuleName(importPath, resolvedPath)
+	}
+	if visited[resolvedPath] {
+		return nil
+	}
 	visited[resolvedPath] = true
 
-	if _, exists := registry.GetPackage(resolvedPath); exists {
+	// A package already in the registry still has to name its own imports.
+	// Otherwise a cached dependency keeps the revision directory as its
+	// symbol prefix (cache/util/def456 → def456.word) and util.word misses.
+	var program *ast.Program
+	if pkg, exists := registry.GetPackage(resolvedPath); exists {
+		program = pkg.Program
+	} else {
+		parsed, err := packages.ParseProgram(resolvedPath)
+		if err != nil {
+			return err
+		}
+		program = parsed
+		pkgName := packageNameForProgram(program, resolvedPath)
+		registry.RegisterPackage(packages.NewPackage(
+			pkgName,
+			resolvedPath,
+			program,
+		))
+	}
+	if program == nil {
 		return nil
 	}
 
-	program, err := packages.ParseProgram(resolvedPath)
-	if err != nil {
-		return err
+	return loadProgramImports(program, resolvedPath, visited, registry, names)
+}
+
+// nativeModuleName is the prefix used for this import's functions.
+// A single-segment module import ("greet") keeps that name. Its installed
+// tree may be cache/greet/<revision>, and the revision is not the name
+// callers use. Path imports keep the resolved basename so lib.bak stays lib.
+func nativeModuleName(importPath, resolvedPath string) string {
+	if !strings.Contains(importPath, "/") && !strings.HasSuffix(importPath, ".bak") {
+		return extractPackageNameFromPath(importPath)
 	}
-
-	pkgName := packageNameForProgram(program, resolvedPath)
-	registry.RegisterPackage(packages.NewPackage(
-		pkgName,
-		resolvedPath,
-		program,
-	))
-
-	return loadProgramImports(program, resolvedPath, visited, registry)
+	return extractPathName(resolvedPath)
 }
 
 func packageNameForProgram(

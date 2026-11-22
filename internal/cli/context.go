@@ -9,4 +9,8 @@ type Context struct {
 	DebugEscapes bool
 	WorkingDir   string
 	ScriptArgs   []string
+	Project      string
+	CacheDir     string
+	Offline      bool
+	Frozen       bool
 }

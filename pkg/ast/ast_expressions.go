@@ -7,6 +7,49 @@ import (
 	"github.com/baxromumarov/bak/pkg/token"
 )
 
+// MatchArm is one pattern and the expression it produces.
+type MatchArm struct {
+	Token   token.Token
+	Pattern Expression
+	Body    Expression
+}
+
+// MatchExpression is the v0.2 exhaustive match expression.
+// v0.1 programs parse it so the diagnostic can name the version gate.
+type MatchExpression struct {
+	Span  Span
+	NodeBase
+	Value Expression
+	Arms  []*MatchArm
+}
+
+func (m *MatchExpression) expressionNode() {}
+func (m *MatchExpression) String() string {
+	var out bytes.Buffer
+	out.WriteString("match ")
+	if m.Value != nil {
+		out.WriteString(m.Value.String())
+	}
+	out.WriteString(" { ")
+	for i, arm := range m.Arms {
+		if i > 0 {
+			out.WriteString(" ")
+		}
+		if arm == nil {
+			continue
+		}
+		if arm.Pattern != nil {
+			out.WriteString(arm.Pattern.String())
+		}
+		out.WriteString(" -> ")
+		if arm.Body != nil {
+			out.WriteString(arm.Body.String())
+		}
+	}
+	out.WriteString(" }")
+	return out.String()
+}
+
 // Identifier represents an identifier
 type Identifier struct {
 	Span Span

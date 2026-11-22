@@ -26,11 +26,14 @@ const (
 
 // CallFrame represents a function call frame.
 type CallFrame struct {
-	function      *compiler.FunctionObj
-	ip            int           // Instruction pointer within function
-	base          int           // Base stack index for this frame
-	defers        []DeferAction // Deferred actions
-	returning     bool
+	function  *compiler.FunctionObj
+	ip        int           // Instruction pointer within function
+	base      int           // Base stack index for this frame
+	defers    []DeferAction // Deferred actions
+	returning bool
+	// deferRunning is set while a deferred block executes in this frame.
+	// A panic unwind must not preempt that block on the next turn.
+	deferRunning  bool
 	returnValue   compiler.Value
 	returnVoid    bool
 	discardReturn bool
@@ -45,6 +48,7 @@ type DeferAction struct {
 	methodName string
 	builtinID  compiler.BuiltinID
 	args       []compiler.Value
+	ip         int
 }
 
 type deferKind uint8
@@ -53,6 +57,7 @@ const (
 	deferFunc deferKind = iota
 	deferMethod
 	deferBuiltin
+	deferBlock
 )
 
 // VM is the bytecode virtual machine.
@@ -326,7 +331,7 @@ func (vm *VM) run() (result compiler.Value, err error) {
 		frame := &vm.frames[vm.fp-1]
 		fn := frame.function
 
-		if vm.panicking && !frame.returning && vm.fp <= vm.panicBaseFP {
+		if vm.panicking && !frame.returning && !frame.deferRunning && vm.fp <= vm.panicBaseFP {
 			frame.returning = true
 			frame.returnValue = compiler.NewNil()
 			frame.returnVoid = true
@@ -723,6 +728,17 @@ func (vm *VM) run() (result compiler.Value, err error) {
 				fn:   callee,
 				args: args,
 			})
+
+		case compiler.OP_DEFER_BLOCK:
+			offset := vm.readSignedShort(frame, fn)
+			frame.defers = append(frame.defers, DeferAction{
+				kind: deferBlock,
+				ip:   frame.ip + offset,
+			})
+
+		case compiler.OP_DEFER_END:
+			frame.deferRunning = false
+			frame.returning = true
 
 		case compiler.OP_DEFER_METHOD:
 			methodNameIdx := vm.readShort(frame, fn)
@@ -1795,6 +1811,15 @@ func (vm *VM) resumeReturn(frame *CallFrame, fnName string, ip int) (bool, compi
 	if len(frame.defers) > 0 {
 		action := frame.defers[len(frame.defers)-1]
 		frame.defers = frame.defers[:len(frame.defers)-1]
+		if action.kind == deferBlock {
+			// Run the body in this frame. OP_DEFER_END sets returning again.
+			// deferRunning keeps a panic unwind from cancelling the body
+			// before its first instruction.
+			frame.ip = action.ip
+			frame.returning = false
+			frame.deferRunning = true
+			return false, compiler.NewNil(), nil
+		}
 		if err := vm.executeDefer(action, fnName, ip); err != nil {
 			return true, compiler.NewNil(), err
 		}

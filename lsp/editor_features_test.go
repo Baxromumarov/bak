@@ -2418,6 +2418,10 @@ func TestCodeActionOffersBorrowFixes(t *testing.T) {
 		"    println(v)",
 		"    return void",
 		"}",
+		"func peek(v: &string) -> (void) {",
+		"    println(*v)",
+		"    return void",
+		"}",
 		"",
 		"func main() -> (void) {",
 		"    var value: string = \"hello\"",
@@ -2450,18 +2454,19 @@ func TestCodeActionOffersBorrowFixes(t *testing.T) {
 		},
 		Context: CodeActionContext{Diagnostics: published.Diagnostics},
 	}))
-	foundShared := false
-	foundMut := false
 	for _, action := range actions {
-		switch action.Title {
-		case "pass `&value`":
-			foundShared = action.Edit != nil && len(action.Edit.Changes[uri]) == 1 && action.Edit.Changes[uri][0].NewText == "&value"
-		case "pass `&mut value`":
-			foundMut = action.Edit != nil && len(action.Edit.Changes[uri]) == 1 && action.Edit.Changes[uri][0].NewText == "&mut value"
+		if action.Title == "pass `&value`" || action.Title == "pass `&mut value`" {
+			t.Fatalf("by-value consume offered %q", action.Title)
 		}
 	}
-	if !foundShared || !foundMut {
-		t.Fatalf("borrow fixes missing, actions=%#v diagnostics=%#v", actions, published.Diagnostics)
+	var found bool
+	for _, diag := range published.Diagnostics {
+		if strings.Contains(diag.Message, "use of moved value 'value'") && diag.Code == "E0100" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected E0100, diagnostics=%#v", published.Diagnostics)
 	}
 }
 

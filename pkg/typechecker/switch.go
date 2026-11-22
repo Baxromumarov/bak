@@ -160,7 +160,7 @@ func (tc *TypeChecker) checkSwitchStatement(ss *ast.SwitchStatement) {
 
 		tc.checkBlockStatement(caseStmt.Body)
 		if !tc.blockTerminates(caseStmt.Body) {
-			reaching = append(reaching, captureOwnershipBranch(caseEnv, oldEnv))
+			reaching = append(reaching, captureOwnershipBranch(caseEnv, oldEnv).withLabel("case"))
 		}
 		tc.env = oldEnv
 	}

@@ -54,9 +54,7 @@ func (tc *TypeChecker) checkStatement(stmt ast.Statement) {
 	case *ast.MultiVarStatement:
 		tc.checkMultiVarStatement(s)
 	case *ast.DeferStatement:
-		if s.Body != nil {
-			tc.checkBlockStatement(s.Body)
-		}
+		tc.checkDefer(s)
 	case *ast.PanicStatement:
 		msgType := tc.inferType(s.Message)
 		if msgType != nil && !tc.isStringType(msgType) {

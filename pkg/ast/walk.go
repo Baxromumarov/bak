@@ -61,6 +61,15 @@ func Walk(node Node, fn func(Node)) {
 		Walk(n.Variable, fn)
 		Walk(n.Iterable, fn)
 		Walk(n.Body, fn)
+	case *MatchExpression:
+		Walk(n.Value, fn)
+		for _, arm := range n.Arms {
+			if arm == nil {
+				continue
+			}
+			Walk(arm.Pattern, fn)
+			Walk(arm.Body, fn)
+		}
 	case *SwitchStatement:
 		Walk(n.Value, fn)
 		for _, c := range n.Cases {

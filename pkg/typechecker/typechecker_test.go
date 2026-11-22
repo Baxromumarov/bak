@@ -4,7 +4,6 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
@@ -1307,7 +1306,6 @@ func main() -> (void) {
 		"error[E0100]",
 		"-->",
 		"clone 'value' before the call",
-		"pass `&value` if the callee only needs to read it",
 		"expected parameter type",
 		"declared here: `value`",
 		"by 'consume'",
@@ -1316,19 +1314,18 @@ func main() -> (void) {
 			t.Fatalf("missing %q in\n%s", snippet, joined)
 		}
 	}
+	if strings.Contains(joined, "pass `&value`") || strings.Contains(joined, "pass `&mut value`") {
+		t.Fatalf("by-value callee must not offer a borrow edit\n%s", joined)
+	}
 
 	structured := checkSourceStructured(t, source)
-	var titles []string
 	for _, err := range structured {
 		if err.Code != diagnostics.ErrUseAfterMove {
 			continue
 		}
-		for _, fix := range err.Fixes {
-			titles = append(titles, fix.Title)
+		if len(err.Fixes) != 0 {
+			t.Fatalf("by-value callee offered fixes %#v", err.Fixes)
 		}
-	}
-	if !slices.Contains(titles, "pass `&value`") || !slices.Contains(titles, "pass `&mut value`") {
-		t.Fatalf("fixes = %v", titles)
 	}
 }
 

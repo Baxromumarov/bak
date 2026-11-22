@@ -44,9 +44,10 @@ type Expression interface {
 
 // Program is the root node of every AST
 type Program struct {
-	Span       Span
-	SourcePath string
-	Statements []Statement
+	Span            Span
+	SourcePath      string
+	LanguageVersion string
+	Statements      []Statement
 }
 
 func (p *Program) TokenLiteral() string {

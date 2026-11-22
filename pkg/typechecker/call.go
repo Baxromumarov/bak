@@ -255,7 +255,7 @@ func (tc *TypeChecker) inferCallExpression(ce *ast.CallExpression) ast.TypeExpre
 									arg,
 								)
 							}
-							tc.checkCallArgMove(arg, variant.Fields[i], false, funcName, ce.Pos())
+							tc.checkCallArgMove(arg, variant.Fields[i], false, funcName, ce.Pos(), i)
 						}
 					}
 				} else if len(ce.Arguments) > 0 {
@@ -294,7 +294,7 @@ func (tc *TypeChecker) inferCallExpression(ce *ast.CallExpression) ast.TypeExpre
 							ce.Arguments[0],
 						)
 					}
-					tc.checkCallArgMove(ce.Arguments[0], underlyingType, false, funcName, ce.Pos())
+					tc.checkCallArgMove(ce.Arguments[0], underlyingType, false, funcName, ce.Pos(), 0)
 				}
 
 				tc.clearBorrows(ce.Arguments)
@@ -453,7 +453,7 @@ func (tc *TypeChecker) inferCallExpression(ce *ast.CallExpression) ast.TypeExpre
 								arg,
 							)
 						}
-						tc.checkCallArgMove(arg, fieldTypes[i], false, fa.Field.Value, ce.Pos())
+						tc.checkCallArgMove(arg, fieldTypes[i], false, fa.Field.Value, ce.Pos(), i)
 					}
 				}
 			} else if len(ce.Arguments) > 0 {
@@ -584,6 +584,7 @@ func (tc *TypeChecker) inferCallExpression(ce *ast.CallExpression) ast.TypeExpre
 					sig.paramMutable(i),
 					funcName,
 					ce.Pos(),
+					i,
 				)
 
 			} else {
@@ -752,8 +753,18 @@ func (tc *TypeChecker) checkCallArgMove(
 	paramMutable bool,
 	funcName string,
 	pos ast.Position,
+	paramIndex int,
 ) {
+	previous := tc.moveParamIndex
+	tc.moveParamIndex = paramIndex
+	defer func() { tc.moveParamIndex = previous }()
+	if arg != nil && arg.Pos().Line > 0 {
+		pos = arg.Pos()
+	}
 	if _, isBorrow := paramType.(*ast.BorrowType); isBorrow {
+		return
+	}
+	if tc.rejectsDeferredMove(arg, pos) {
 		return
 	}
 
@@ -809,13 +820,7 @@ func (tc *TypeChecker) checkCallArgMove(
 		tc.env.MarkPoisoned(name)
 	}
 
-	tc.env.MarkMovedWithInfo(name, &MoveInfo{
-		Line:   pos.Line,
-		Column: pos.Column,
-		Reason: MovedByCall,
-		Detail: funcName,
-	})
-	tc.moveExpressions[arg] = true
+	tc.env.MarkMovedWithInfo(name, tc.recordMove(arg, pos, MovedByCall, funcName))
 }
 
 func (tc *TypeChecker) canPassMutableIdentifierArgument(arg *ast.MutableIdentifier) bool {

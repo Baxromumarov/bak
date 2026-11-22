@@ -23,6 +23,7 @@ const (
 	DropStruct
 	DropEnum
 	DropResult
+	DropCell
 )
 
 // FieldDrop is one owned field of a struct, captured at classify time.
@@ -50,6 +51,8 @@ type DropSpec struct {
 
 func (spec DropSpec) key() string {
 	switch spec.Kind {
+	case DropCell:
+		return "cell_" + spec.Elem.key()
 	case DropString:
 		return "string"
 	case DropVec:
@@ -356,6 +359,17 @@ func (s *EmitState) emitOneDropHelper(name string, spec DropSpec) {
 		s.emitDropEnumBody(spec)
 	case DropResult:
 		s.emitDropResultBody(spec)
+	case DropCell:
+		emitMovRegMem(&s.Code, RCX, R12)
+		emitSubRegImm32(&s.Code, RCX, 1)
+		emitMovMemReg(&s.Code, R12, RCX)
+		emitTestRegReg(&s.Code, RCX, RCX)
+		live := emitJccRel32(&s.Code, 0x85)
+		emitMovRegMemBaseDisp(&s.Code, RDI, R12, 8)
+		s.emitDropReg(*spec.Elem, RDI)
+		emitMovRegReg(&s.Code, RDI, R12)
+		s.emitCallNamed("__rt_free")
+		patchRel32(&s.Code, live, len(s.Code))
 	}
 
 	skip := len(s.Code)
@@ -531,6 +545,10 @@ func (s *EmitState) emitDropScope(index int) {
 	}
 	for i := range s.Scopes[index].Locals {
 		loc := &s.Scopes[index].Locals[i]
+		if loc.Cell {
+			s.emitDropSlot(loc.Offset, cellDropSpec(*loc))
+			continue
+		}
 		if !loc.Owned || loc.Spec.Kind == DropNone {
 			continue
 		}
@@ -544,7 +562,7 @@ func (s *EmitState) anyOwnedFrom(depth int) bool {
 	}
 	for i := len(s.Scopes) - 1; i >= depth; i-- {
 		for _, loc := range s.Scopes[i].Locals {
-			if loc.Owned && loc.Spec.Kind != DropNone {
+			if loc.Cell || (loc.Owned && loc.Spec.Kind != DropNone) {
 				return true
 			}
 		}
@@ -762,6 +780,13 @@ func (s *EmitState) consumeLoadedLocal(name string, offset int) {
 	if !loc.Owned {
 		return
 	}
+	if loc.Cell {
+		emitMovRegMemRbp(&s.Code, R11, offset)
+		emitXorRegReg(&s.Code, RCX, RCX)
+		emitMovMemBaseDispReg(&s.Code, R11, 8, RCX)
+		s.noteConsumedPlace()
+		return
+	}
 	emitMovRegImm32(&s.Code, RCX, 0)
 	emitMovMemRbpReg(&s.Code, offset, RCX)
 	// Leave Owned set. The slot is nil on this path, so the scope-exit drop
@@ -779,6 +804,9 @@ func isStoragePlace(expr ast.Expression) bool {
 }
 
 func (s *EmitState) exprDropSpec(expr ast.Expression) DropSpec {
+	if fact, ok := s.expressionFact(expr); ok && fact.Type != nil {
+		return s.specFromType(fact.Type, 0)
+	}
 	switch e := expr.(type) {
 	case *ast.Identifier:
 		if loc := s.localByName(e.Value); loc != nil {
@@ -898,7 +926,7 @@ func (s *EmitState) finishFieldLoad(e *ast.FieldAccessExpression, offset int) {
 // bare name would free a live local.
 func (s *EmitState) discardedTemporarySpec(expr ast.Expression) DropSpec {
 	switch e := expr.(type) {
-	case *ast.StructLiteral, *ast.VecLiteral, *ast.EnumVariantExpression, *ast.TypeConversion:
+	case *ast.StructLiteral, *ast.VecLiteral, *ast.EnumVariantExpression, *ast.TypeConversion, *ast.MatchExpression:
 		return s.exprDropSpec(e)
 	case *ast.InfixExpression:
 		if e.Operator == "+" && s.isStringExpression(e) {
@@ -933,6 +961,18 @@ func (s *EmitState) emitLocalAssignment(name string, value ast.Expression) error
 		return fmt.Errorf("native: undefined variable %s", name)
 	}
 	loc := s.localByName(name)
+	if loc != nil && loc.Cell {
+		emitPushReg(&s.Code, RAX)
+		emitMovRegMemRbp(&s.Code, R11, offset)
+		emitMovRegMemBaseDisp(&s.Code, RDI, R11, 8)
+		if loc.Owned {
+			s.emitDropReg(loc.Spec, RDI)
+		}
+		emitPopReg(&s.Code, RAX)
+		emitMovRegMemRbp(&s.Code, R11, offset)
+		emitMovMemBaseDispReg(&s.Code, R11, 8, RAX)
+		return nil
+	}
 	if s.InOutVariables[name] {
 		emitPushReg(&s.Code, RAX)
 		if loc != nil && loc.Spec.Kind != DropNone {

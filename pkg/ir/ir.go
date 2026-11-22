@@ -11,6 +11,24 @@ type Module struct {
 	Name      string
 	Source    string
 	Functions []Function
+	// ExpressionTypes preserves checker facts for AST-backed emitters during
+	// their migration to instruction lowering. Keys identify nodes in this
+	// compilation only and are deliberately excluded from serialized IR.
+	ExpressionTypes map[ast.Expression]string `json:"-"`
+	// Facts associate each AST use with the checker's exact decision. Source
+	// coordinates are diagnostic data, never an ownership lookup key.
+	Facts map[ast.Expression]ExpressionFact `json:"-"`
+}
+
+type ExpressionFact struct {
+	UseID  int
+	MoveID int
+	Type   ast.TypeExpression
+	Move   bool
+}
+
+type ResolvedTypeResolver interface {
+	GetResolvedType(ast.Expression) ast.TypeExpression
 }
 
 type Function struct {
@@ -104,6 +122,13 @@ type Instruction struct {
 	Targets   []int
 	Location  SourceLocation
 	Synthetic bool
+	// MoveID is the checker identity of this move within one compilation.
+	MoveID int `json:"moveID,omitempty"`
+}
+
+// MoveIdentity is implemented by resolvers that recorded a move once.
+type MoveIdentity interface {
+	MoveID(ast.Expression) int
 }
 
 // TypeResolver supplies typechecker results without coupling this package to

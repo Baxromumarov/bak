@@ -128,17 +128,22 @@ type TypeChecker struct {
 	imports           map[string]ImportInfo                  // alias -> import info
 	usedImports       map[string]bool                        // alias -> used
 	nodeTypes         map[ast.Node]string                    // Map to store inferred types for LSP
-	switchExhaustive  map[*ast.SwitchStatement]bool          // Switch exhaustiveness info for return checks
-	suppressUnused    bool                                   // when true, skip emitting unused-symbol warnings
-	enforceMainVoid   bool                                   // when true, main must have a void return type
-	finalized         bool                                   // whether finalization (unused checks) ran for this checker
-	resultGuardFacts  map[string]resultGuardState            // variable -> flow fact from isOk/isErr guards
-	registry          *packages.Registry                     // package state scoped to this checker run
-	packageCheckers   map[string]*TypeChecker                // imported module checkers scoped to this checker run
-	ctx               context.Context                        // optional cancellation context for editor analysis
-	contextErr        error                                  // first observed cancellation error
-	borrowExprSeen    map[*ast.BorrowExpression]bool         // prevents duplicate inference from creating phantom borrows
-	moveExpressions   map[ast.Expression]bool                // checker-owned decisions consumed by typed IR
+	resolvedTypes     map[ast.Expression]ast.TypeExpression
+	deferredBindings  map[*TypeInfo]ast.Position
+	switchExhaustive  map[*ast.SwitchStatement]bool  // Switch exhaustiveness info for return checks
+	suppressUnused    bool                           // when true, skip emitting unused-symbol warnings
+	enforceMainVoid   bool                           // when true, main must have a void return type
+	finalized         bool                           // whether finalization (unused checks) ran for this checker
+	resultGuardFacts  map[string]resultGuardState    // variable -> flow fact from isOk/isErr guards
+	registry          *packages.Registry             // package state scoped to this checker run
+	packageCheckers   map[string]*TypeChecker        // imported module checkers scoped to this checker run
+	ctx               context.Context                // optional cancellation context for editor analysis
+	contextErr        error                          // first observed cancellation error
+	borrowExprSeen    map[*ast.BorrowExpression]bool // prevents duplicate inference from creating phantom borrows
+	moveExpressions   map[ast.Expression]bool        // checker-owned decisions consumed by typed IR
+	moveIDs           map[ast.Expression]int         // stable use identity within this compilation
+	nextMoveID        int
+	moveParamIndex    int
 }
 
 func (tc *TypeChecker) rejectOptionUsage(pos ast.Position) {
@@ -188,6 +193,8 @@ func New() *TypeChecker {
 		imports:          make(map[string]ImportInfo),
 		usedImports:      make(map[string]bool),
 		nodeTypes:        make(map[ast.Node]string),
+		resolvedTypes:    make(map[ast.Expression]ast.TypeExpression),
+		deferredBindings: make(map[*TypeInfo]ast.Position),
 		switchExhaustive: make(map[*ast.SwitchStatement]bool),
 		resultGuardFacts: make(map[string]resultGuardState),
 		emitter:          diagnostics.NewEmitter(""), // File will be set later
@@ -196,6 +203,8 @@ func New() *TypeChecker {
 		ctx:              context.Background(),
 		borrowExprSeen:   make(map[*ast.BorrowExpression]bool),
 		moveExpressions:  make(map[ast.Expression]bool),
+		moveIDs:          make(map[ast.Expression]int),
+		moveParamIndex:   -1,
 	}
 
 	// Register __Array as a builtin primitive struct (fixed size)
@@ -351,9 +360,34 @@ func (tc *TypeChecker) GetNodeType(node ast.Node) string {
 	return ""
 }
 
+func (tc *TypeChecker) GetResolvedType(expr ast.Expression) ast.TypeExpression {
+	return tc.resolvedTypes[expr]
+}
+
 // IsMoveExpression exposes ownership decisions to typed IR lowering.
 func (tc *TypeChecker) IsMoveExpression(expr ast.Expression) bool {
 	return tc.moveExpressions[expr]
+}
+
+// MoveID returns the stable identity of a move recorded for expr.
+// Zero means this compilation did not record a move at that expression.
+func (tc *TypeChecker) MoveID(expr ast.Expression) int {
+	if tc == nil || expr == nil {
+		return 0
+	}
+	return tc.moveIDs[expr]
+}
+
+// MoveIDsForTest returns the identities recorded in this compilation.
+func (tc *TypeChecker) MoveIDsForTest() []int {
+	if tc == nil {
+		return nil
+	}
+	ids := make([]int, 0, len(tc.moveIDs))
+	for _, id := range tc.moveIDs {
+		ids = append(ids, id)
+	}
+	return ids
 }
 
 // GetStruct returns the struct definition for a given name (LSP support)

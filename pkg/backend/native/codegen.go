@@ -4,9 +4,9 @@ import (
 	"fmt"
 	"github.com/baxromumarov/bak/pkg/ast"
 	"github.com/baxromumarov/bak/pkg/compiler"
+	sharedir "github.com/baxromumarov/bak/pkg/ir"
 	"github.com/baxromumarov/bak/pkg/runtimecap"
 	"github.com/baxromumarov/bak/pkg/strfmt"
-	"log"
 	"os"
 	"slices"
 	"strings"
@@ -139,8 +139,19 @@ type EmitState struct {
 	// Per-function tracking for struct/iterable/enum bindings
 	// (simplified for now)
 
-	// DeferStack collects deferred block bodies per function (executed in LIFO order at return)
+	// DeferStack is retained for emitters that inline every seen body. Runtime
+	// registration uses deferSites instead, so a skipped branch registers nothing.
 	DeferStack []*ast.BlockStatement
+	// deferHdrOffset is the frame slot of {buf, len, cap}. Zero means this
+	// function has no defer.
+	deferHdrOffset    int
+	deferKindOffset   int
+	deferCleanupJumps []int
+	deferSites        []nativeDeferSite
+	deferCellNames    map[string]bool
+	deferBodyDepth    int
+	emittingDeferBody bool
+	deferBodyJumps    []int
 
 	// consumeNext asks the next emitExpression to move its result.
 	// placeConsume is that flag for the expression currently being emitted.
@@ -149,6 +160,8 @@ type EmitState struct {
 	emitDepth    int
 	// rootMoved is true when the outermost expression zeroed its source place.
 	rootMoved bool
+	// appliedMoveIDs are checker identities of places this function consumed.
+	appliedMoveIDs []int
 	// terminated is true after return, break, continue, or panic in the
 	// block currently being emitted.
 	terminated bool
@@ -534,6 +547,9 @@ func (s *EmitState) isIntExpression(expr ast.Expression) bool {
 
 // isStringExpression checks if an expression evaluates to a string type
 func (s *EmitState) isStringExpression(expr ast.Expression) bool {
+	if typ := s.checkedExpressionType(expr); typ != "" {
+		return typ == "string" || typ == "&string"
+	}
 	switch e := expr.(type) {
 	case *ast.StringLiteral:
 		return true
@@ -633,6 +649,9 @@ func (s *EmitState) isStringExpression(expr ast.Expression) bool {
 
 // isFloatExpression checks if an expression evaluates to a float type
 func (s *EmitState) isFloatExpression(expr ast.Expression) bool {
+	if typ := s.checkedExpressionType(expr); typ != "" {
+		return typ == "float64" || typ == "float32"
+	}
 	switch e := expr.(type) {
 	case *ast.FloatLiteral:
 		return true
@@ -679,6 +698,9 @@ func (s *EmitState) isFloatExpression(expr ast.Expression) bool {
 
 // isCharExpression checks if an expression evaluates to a char type
 func (s *EmitState) isCharExpression(expr ast.Expression) bool {
+	if typ := s.checkedExpressionType(expr); typ != "" {
+		return typ == "char"
+	}
 	switch e := expr.(type) {
 	case *ast.CharLiteral:
 		return true
@@ -693,6 +715,28 @@ func (s *EmitState) isCharExpression(expr ast.Expression) bool {
 		return e.TypeName == "char"
 	}
 	return false
+}
+
+func (s *EmitState) checkedExpressionType(expr ast.Expression) string {
+	if s.TypedIR != nil {
+		for _, module := range s.TypedIR.Modules {
+			if typ := module.ExpressionTypes[expr]; typ != "" {
+				return typ
+			}
+		}
+	}
+	return ""
+}
+
+func (s *EmitState) expressionFact(expr ast.Expression) (sharedir.ExpressionFact, bool) {
+	if s.TypedIR != nil {
+		for _, module := range s.TypedIR.Modules {
+			if fact, ok := module.Facts[expr]; ok {
+				return fact, true
+			}
+		}
+	}
+	return sharedir.ExpressionFact{}, false
 }
 
 // ============================================================
@@ -766,16 +810,33 @@ func CompilePrograms(programs []ProgramWithPath, mainProgram *ast.Program, optio
 	// Emit _start entry stub
 	s.emitEntryStub()
 
-	// Emit each user function
+	// Index declarations, then emit the functions reached by calls from _start.
+	// Prelude and imported declarations are typechecked upstream, but unused
+	// helpers must not force the native backend to support their bodies.
+	declarations := make(map[string]funcWithPkg, len(allFuncs))
 	for _, fp := range allFuncs {
 		name := fp.fn.Name.Value
 		if fp.pkgName != "" && fp.pkgName != "main" {
 			name = fp.pkgName + "." + fp.fn.Name.Value
 		}
+		declarations[name] = fp
+	}
+	emitted := make(map[string]bool)
+	for i := 0; i < len(s.CallPatches); i++ {
+		call := s.CallPatches[i]
+		symbol, found := s.resolveFunctionSymbol(call.Target, call.Module)
+		if !found || symbol.Offset >= 0 || emitted[symbol.Name] {
+			continue
+		}
+		fp, ok := declarations[symbol.Name]
+		if !ok {
+			continue
+		}
+		emitted[symbol.Name] = true
 		s.CurrentModule = fp.pkgName // Track current module for function resolution
-		s.updateFunctionOffset(name, len(s.Code))
+		s.updateFunctionOffset(symbol.Name, len(s.Code))
 		if err := s.emitFunction(fp.fn); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("%s at %d:%d: %w", symbol.Name, fp.fn.Pos().Line, fp.fn.Pos().Column, err)
 		}
 	}
 
@@ -795,6 +856,11 @@ func CompilePrograms(programs []ProgramWithPath, mainProgram *ast.Program, optio
 
 	// Finalize data section (append data, patch addresses)
 	textSize := s.finalizeData()
+
+	if options.MoveLog != nil {
+		ids := append([]int(nil), s.appliedMoveIDs...)
+		*options.MoveLog = ids
+	}
 
 	// Build ELF binary
 	return BuildELF(s.Code, s.EntryOffset, textSize)
@@ -1054,74 +1120,39 @@ func (s *EmitState) patchCalls() error {
 
 // findFunctionOffsetWithModule looks up a function by name, falling back to module-qualified name.
 func (s *EmitState) findFunctionOffsetWithModule(name string, module string) (int, bool) {
-	// Prefer resolved offsets, but keep track of unresolved matches
-	unresolvedFound := false
-	unresolvedOffset := -1
+	symbol, found := s.resolveFunctionSymbol(name, module)
+	return symbol.Offset, found
+}
 
-	// First try exact match
+// Resolve names independently of emission order. A module-local function
+// takes precedence over a same-named function in the entry module.
+func (s *EmitState) resolveFunctionSymbol(name, module string) (FunctionSymbol, bool) {
+	if module != "" && module != "main" && !strings.Contains(name, ".") {
+		for _, f := range s.Functions {
+			if f.Name == module+"."+name {
+				return f, true
+			}
+		}
+	}
 	for _, f := range s.Functions {
 		if f.Name == name {
-			if f.Offset >= 0 {
-				return f.Offset, true
-			}
-			unresolvedFound = true
-			unresolvedOffset = f.Offset
+			return f, true
 		}
 	}
-
-	// If not found and we have a module context, try with module prefix
-	if module != "" && module != "main" && !strings.Contains(name, ".") {
-		qualifiedName := module + "." + name
-		for _, f := range s.Functions {
-			if f.Name == qualifiedName {
-				if f.Offset >= 0 {
-					return f.Offset, true
-				}
-				unresolvedFound = true
-				unresolvedOffset = f.Offset
-			}
-		}
-	}
-
-	// Fallback: match any function that ends with ".name"
 	if !strings.Contains(name, ".") {
-		suffix := "." + name
-		var candidates []string
-		var candidateOffset int
+		var match FunctionSymbol
+		count := 0
 		for _, f := range s.Functions {
-			if strings.HasSuffix(f.Name, suffix) {
-				if f.Offset >= 0 {
-					candidates = append(candidates, f.Name)
-					candidateOffset = f.Offset
-				}
+			if strings.HasSuffix(f.Name, "."+name) {
+				match = f
+				count++
 			}
 		}
-		if len(candidates) == 1 {
-			return candidateOffset, true
-		}
-		if len(candidates) > 1 {
-			log.Printf("[WARN-PATCH] suffix fallback for '%s' (module=%s) matched %d candidates: %v — picking first", name, module, len(candidates), candidates)
-			// pick the first resolved candidate
-			for _, f := range s.Functions {
-				if strings.HasSuffix(f.Name, suffix) && f.Offset >= 0 {
-					return f.Offset, true
-				}
-			}
-		}
-		// check for unresolved suffix matches
-		for _, f := range s.Functions {
-			if strings.HasSuffix(f.Name, suffix) {
-				unresolvedFound = true
-				unresolvedOffset = f.Offset
-			}
+		if count == 1 {
+			return match, true
 		}
 	}
-
-	if unresolvedFound {
-		return unresolvedOffset, true
-	}
-
-	return -1, false
+	return FunctionSymbol{Offset: -1}, false
 }
 
 // ============================================================
@@ -1178,6 +1209,7 @@ func (s *EmitState) emitEntryStub() {
 // emitFunction compiles a single function declaration.
 func (s *EmitState) emitFunction(fd *ast.FunctionDecl) error {
 	s.resetFunctionState()
+	s.deferCellNames = ast.DeferredNames(fd.Body)
 	s.CurrentFunc = fd.Name.Value // For debug messages
 	s.CurrentFunctionTraced = s.TraceEnabled && fd.Traced
 	s.CurrentFunctionTraceName = s.traceFunctionName(fd)
@@ -1204,6 +1236,12 @@ func (s *EmitState) emitFunction(fd *ast.FunctionDecl) error {
 	}
 
 	s.bindParameters(fd.Parameters, skipRegs)
+	for _, param := range fd.Parameters {
+		s.promoteDeferCell(param.Name.Value)
+	}
+	if functionHasDefer(fd.Body) {
+		s.initDeferHeader()
+	}
 
 	if s.CurrentFunctionTraced {
 		traceStartOffset := s.declareLocal("__trace_start", 8)
@@ -1220,18 +1258,29 @@ func (s *EmitState) emitFunction(fd *ast.FunctionDecl) error {
 		}
 	}
 
-	// An explicit return already ran defers and drops. Fallthrough must
-	// drop owned locals before ret; code emitted after ret would be dead.
+	// An explicit return already joined the epilogue. Fallthrough must drop
+	// owned locals before ret. Deferred bodies run there, while locals live.
 	if !s.terminated {
-		if err := s.emitDeferredBodies(); err != nil {
+		if s.deferHdrOffset != 0 {
+			emitXorRegReg(&s.Code, RAX, RAX)
+			emitXorRegReg(&s.Code, RDX, RDX)
+			s.jumpToDeferExit(deferExitReturn)
+		} else {
+			if err := s.emitDeferredBodies(); err != nil {
+				return err
+			}
+			s.emitDropsFrom(0)
+			emitMovRegImm32(&s.Code, RAX, 0)
+			s.emitTraceExit("ok")
+			emitMovRegReg(&s.Code, RSP, RBP)
+			emitPopReg(&s.Code, RBP)
+			emitRet(&s.Code)
+		}
+	}
+	if s.deferHdrOffset != 0 {
+		if err := s.emitDeferCleanup(); err != nil {
 			return err
 		}
-		s.emitDropsFrom(0)
-		emitMovRegImm32(&s.Code, RAX, 0)
-		s.emitTraceExit("ok")
-		emitMovRegReg(&s.Code, RSP, RBP)
-		emitPopReg(&s.Code, RBP)
-		emitRet(&s.Code)
 	}
 	s.popScope()
 
@@ -1571,10 +1620,7 @@ func (s *EmitState) emitStatement(stmt ast.Statement) error {
 	case *ast.SwitchStatement:
 		return s.emitSwitch(st)
 	case *ast.DeferStatement:
-		if st.Body != nil {
-			s.DeferStack = append(s.DeferStack, st.Body)
-		}
-		return nil
+		return s.emitDeferRegistration(st.Body)
 	case *ast.PackageStatement:
 		return nil
 	case *ast.ImportStatement:
@@ -1627,6 +1673,7 @@ func (s *EmitState) emitVarStatement(st *ast.VarStatement) error {
 		emitMovRegImm32(&s.Code, RAX, 0)
 		emitMovMemRbpReg(&s.Code, offset, RAX)
 	}
+	s.promoteDeferCell(st.Name.Value)
 	return nil
 }
 
@@ -1656,6 +1703,7 @@ func (s *EmitState) emitConstStatement(st *ast.ConstStatement) error {
 			s.disownLocal(st.Name.Value)
 		}
 	}
+	s.promoteDeferCell(st.Name.Value)
 	return nil
 }
 
@@ -1685,6 +1733,19 @@ func (s *EmitState) emitMultiVarStatement(st *ast.MultiVarStatement) error {
 }
 
 func (s *EmitState) emitReturnStatement(st *ast.ReturnStatement) error {
+	if s.emittingDeferBody {
+		if st.ReturnValue != nil {
+			if _, void := st.ReturnValue.(*ast.VoidLiteral); !void {
+				if err := s.emitExpression(st.ReturnValue); err != nil {
+					return err
+				}
+			}
+		}
+		s.emitDropsFrom(s.deferBodyDepth)
+		site := emitJmpRel32(&s.Code, 0)
+		s.deferBodyJumps = append(s.deferBodyJumps, site)
+		return nil
+	}
 	// Check return type size
 	retType := s.FunctionReturnTypes[s.CurrentFunc]
 	retSize := s.getTypeSize(retType)
@@ -1744,6 +1805,9 @@ func (s *EmitState) emitReturnStatement(st *ast.ReturnStatement) error {
 
 	// Defers still see locals. Drops run after them, and the returned place
 	// was already cleared by the consuming evaluation above.
+	if s.jumpToDeferExit(deferExitReturn) {
+		return nil
+	}
 	if err := s.emitDeferredBodies(); err != nil {
 		return err
 	}
@@ -2275,9 +2339,11 @@ func (s *EmitState) emitPanic(st *ast.PanicStatement) error {
 	case *ast.MutableIdentifier:
 		s.disownLocal(msg.Value)
 	}
-	// Match VM unwinding: deferred bodies run while locals are still live, in
-	// LIFO order. emitDeferredBodies preserves RAX, which holds the panic
-	// message used by __rt_panic below.
+	// Match VM unwinding: only defers that ran are executed, while locals are
+	// still live. RAX holds the panic message used by __rt_panic.
+	if s.jumpToDeferExit(deferExitPanic) {
+		return nil
+	}
 	if err := s.emitDeferredBodies(); err != nil {
 		return err
 	}

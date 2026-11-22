@@ -27,11 +27,32 @@ type loopContext struct {
 
 func LowerModule(name string, program *ast.Program, resolver TypeResolver) Module {
 	l := &lowerer{resolver: resolver, params: make(map[string]Parameter)}
-	l.module = Module{Name: name, Functions: []Function{}}
+	l.module = Module{Name: name, Functions: []Function{}, ExpressionTypes: make(map[ast.Expression]string)}
 	if program == nil {
 		return l.module
 	}
 	l.module.Source = program.SourcePath
+	if resolver != nil {
+		l.module.Facts = make(map[ast.Expression]ExpressionFact)
+		ast.Walk(program, func(node ast.Node) {
+			expr, ok := node.(ast.Expression)
+			if !ok {
+				return
+			}
+			fact := ExpressionFact{UseID: len(l.module.Facts) + 1}
+			if r, ok := resolver.(OwnershipResolver); ok {
+				fact.Move = r.IsMoveExpression(expr)
+			}
+			if r, ok := resolver.(MoveIdentity); ok {
+				fact.MoveID = r.MoveID(expr)
+			}
+			if r, ok := resolver.(ResolvedTypeResolver); ok {
+				fact.Type = r.GetResolvedType(expr)
+			}
+			l.module.Facts[expr] = fact
+			l.module.ExpressionTypes[expr] = resolver.GetNodeType(expr)
+		})
+	}
 	for _, stmt := range program.Statements {
 		if fn, ok := stmt.(*ast.FunctionDecl); ok {
 			l.lowerFunction(fn)
@@ -339,6 +360,9 @@ func (l *lowerer) lowerExpr(expr ast.Expression, consume bool) {
 	if expr == nil {
 		return
 	}
+	if l.resolver != nil {
+		l.module.ExpressionTypes[expr] = l.resolver.GetNodeType(expr)
+	}
 	if place, ok := l.place(expr); ok {
 		op, own := OpLoad, OwnershipCopy
 		if l.shouldMove(expr, consume, place.Type) {
@@ -347,7 +371,13 @@ func (l *lowerer) lowerExpr(expr ast.Expression, consume bool) {
 		if _, ok := expr.(*ast.MutableIdentifier); ok {
 			op, own = OpBorrowMut, OwnershipMutBorrow
 		}
-		l.emit(expr, Instruction{Op: op, Type: place.Type, Ownership: own, Place: &place})
+		inst := Instruction{Op: op, Type: place.Type, Ownership: own, Place: &place}
+		if op == OpMove {
+			if id, ok := l.resolver.(MoveIdentity); ok {
+				inst.MoveID = id.MoveID(expr)
+			}
+		}
+		l.emit(expr, inst)
 		return
 	}
 	switch e := expr.(type) {
@@ -399,6 +429,25 @@ func (l *lowerer) lowerExpr(expr ast.Expression, consume bool) {
 		l.lowerExpr(e.Value, consume)
 	case *ast.UnwrapExpression:
 		l.lowerExpr(e.Value, consume)
+	case *ast.MatchExpression:
+		l.lowerExpr(e.Value, true)
+		from, join := l.block, l.newBlock()
+		targets := make([]int, len(e.Arms))
+		for i := range targets {
+			targets[i] = l.newBlock()
+		}
+		l.block = from
+		l.emit(e, Instruction{Op: OpBranch, Targets: targets})
+		for i, arm := range e.Arms {
+			l.edge(from, targets[i])
+			l.block = targets[i]
+			if arm != nil {
+				l.lowerExpr(arm.Body, true)
+			}
+			l.emit(e, Instruction{Op: OpJump, Targets: []int{join}})
+			l.edge(l.block, join)
+		}
+		l.block = join
 	default:
 		l.emit(expr, Instruction{Op: OpValue, Type: l.nodeType(expr), Ownership: OwnershipCopy})
 	}

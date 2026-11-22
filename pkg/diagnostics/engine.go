@@ -482,6 +482,30 @@ func NewEmitter(file string) *DiagnosticEmitter {
 	}
 }
 
+// Len reports how many diagnostics have been recorded.
+func (e *DiagnosticEmitter) Len() int {
+	if e == nil {
+		return 0
+	}
+	return len(e.diagnostics)
+}
+
+// Truncate drops diagnostics recorded after n. Callers use it to roll back a
+// speculative parse.
+func (e *DiagnosticEmitter) Truncate(n int) {
+	if e == nil || n < 0 || n > len(e.diagnostics) {
+		return
+	}
+	e.diagnostics = e.diagnostics[:n]
+	e.hasErrors = false
+	for _, diag := range e.diagnostics {
+		if diag.Level == LevelError {
+			e.hasErrors = true
+			return
+		}
+	}
+}
+
 // Emit adds a diagnostic to the collection
 func (e *DiagnosticEmitter) Emit(d Diagnostic) {
 	if d.File == "" {

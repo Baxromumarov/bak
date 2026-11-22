@@ -455,7 +455,7 @@ func (p *Parser) curPrecedence() int {
 
 // ParseProgram parses the entire program
 func (p *Parser) ParseProgram() *ast.Program {
-	program := &ast.Program{SourcePath: p.filename}
+	program := &ast.Program{SourcePath: p.filename, LanguageVersion: languageVersion(p.l.Source())}
 	program.Statements = []ast.Statement{}
 
 	for !p.curTokenIs(token.EOF) {
@@ -2041,6 +2041,14 @@ func (p *Parser) parseExpression(precedence int) ast.Expression {
 
 func (p *Parser) parseIdentifier() ast.Expression {
 	ident := p.ident()
+
+	// `match` stays a name unless it is followed by a scrutinee and a brace.
+	// Standard library code uses match as an ordinary variable.
+	if ident.Value == "match" {
+		if match := p.tryMatchExpression(ident.Token); match != nil {
+			return match
+		}
+	}
 
 	// Check if this is a struct literal
 	if p.peekTokenIs(token.LBRACE) && p.looksLikeStructLiteral() {

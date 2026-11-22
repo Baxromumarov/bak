@@ -18,6 +18,14 @@ func (s *EmitState) emitExpression(expr ast.Expression) (err error) {
 	}
 	prevPlace := s.placeConsume
 	s.placeConsume = consume
+	if fact, ok := s.expressionFact(expr); ok && isStoragePlace(expr) {
+		s.placeConsume = fact.Move
+	}
+	if s.placeConsume {
+		if id := s.irMoveID(expr); id != 0 {
+			s.appliedMoveIDs = append(s.appliedMoveIDs, id)
+		}
+	}
 	defer func() {
 		s.emitDepth--
 		s.placeConsume = prevPlace
@@ -99,6 +107,8 @@ func (s *EmitState) emitExpression(expr ast.Expression) (err error) {
 		return s.emitVecLiteral(e)
 	case *ast.UnwrapExpression:
 		return s.emitUnwrapExpression(e)
+	case *ast.MatchExpression:
+		return s.emitMatch(e)
 	default:
 		return fmt.Errorf("native: unsupported expression type %T", expr)
 	}
@@ -118,41 +128,26 @@ func (s *EmitState) emitTypeConversion(e *ast.TypeConversion) error {
 	switch e.TypeName {
 	case "string":
 		// string(x) conversions:
-		// - string(char) => 1-byte string (NOT itoa)
+		// - string(char) => one UTF-8 encoded code point
 		// - string(int)  => decimal string via __rt_itoa
 		// Emit the value first
 		if err := s.emitExpression(e.Value); err != nil {
 			return err
 		}
 		if s.isCharExpression(e.Value) {
-			// RAX = char code (0..255)
-			emitMovRegReg(&s.Code, RDX, RAX) // save char in rdx
-
-			// buf = __rt_alloc(1)
-			emitPushReg(&s.Code, RDX)
-			emitSubRspImm8(&s.Code, 8)
-			emitMovRegImm32(&s.Code, RDI, 1)
-			callBuf := emitCallRel32(&s.Code, 0)
-			s.CallPatches = append(s.CallPatches, CallPatch{ImmOffset: callBuf, Target: "__rt_alloc"})
-			emitAddRspImm8(&s.Code, 8)
-			emitPopReg(&s.Code, RDX)
-			emitMovRegReg(&s.Code, R8, RAX) // r8 = buf
-
-			// buf[0] = char
-			emitMovMemReg8BaseDisp(&s.Code, R8, 0, RDX)
-
-			// hdr = __rt_alloc(16)
-			emitPushReg(&s.Code, R8)
-			emitSubRspImm8(&s.Code, 8)
+			emitPushReg(&s.Code, RAX)
+			emitMovRegImm32(&s.Code, RDI, 4)
+			s.emitCallNamed("__rt_alloc")
+			emitPopReg(&s.Code, RDI)
+			emitPushReg(&s.Code, RAX)
+			emitMovRegReg(&s.Code, RSI, RAX)
+			s.emitCallNamed("__rt_utf8_encode")
+			emitPushReg(&s.Code, RAX)
 			emitMovRegImm32(&s.Code, RDI, 16)
-			callHdr := emitCallRel32(&s.Code, 0)
-			s.CallPatches = append(s.CallPatches, CallPatch{ImmOffset: callHdr, Target: "__rt_alloc"})
-			emitAddRspImm8(&s.Code, 8)
-			emitPopReg(&s.Code, R8)
-
-			// hdr.ptr = buf; hdr.len = 1
-			emitMovMemReg(&s.Code, RAX, R8)
-			emitMovRegImm32(&s.Code, RCX, 1)
+			s.emitCallNamed("__rt_alloc")
+			emitPopReg(&s.Code, RCX)
+			emitPopReg(&s.Code, RDX)
+			emitMovMemReg(&s.Code, RAX, RDX)
 			emitMovMemBaseDispReg(&s.Code, RAX, 8, RCX)
 			return nil
 		}
@@ -226,6 +221,9 @@ func (s *EmitState) emitIdentifier(e *ast.Identifier) error {
 		kind := s.classifyPlace(e)
 		s.noteMem(kind, e.Value, offset)
 		emitMovRegMemRbp(&s.Code, RAX, offset)
+		if loc := s.localByName(e.Value); loc != nil && loc.Cell {
+			emitMovRegMemBaseDisp(&s.Code, RAX, RAX, 8)
+		}
 		if s.InOutVariables[e.Value] {
 			emitMovRegMem(&s.Code, RAX, RAX)
 		}
@@ -284,6 +282,9 @@ func (s *EmitState) emitMutableIdentifier(e *ast.MutableIdentifier) error {
 	offset, found := s.resolveLocal(e.Value)
 	if found {
 		emitMovRegMemRbp(&s.Code, RAX, offset)
+		if loc := s.localByName(e.Value); loc != nil && loc.Cell {
+			emitMovRegMemBaseDisp(&s.Code, RAX, RAX, 8)
+		}
 		if s.InOutVariables[e.Value] {
 			emitMovRegMem(&s.Code, RAX, RAX)
 		}
@@ -747,6 +748,11 @@ func (s *EmitState) emitAddressOf(expr ast.Expression) error {
 		// Address of a variable: the result is a borrow of that slot.
 		if offset, ok := s.resolveLocal(e.Value); ok {
 			s.noteMem(IRLoadBorrow, e.Value, offset)
+			if loc := s.localByName(e.Value); loc != nil && loc.Cell {
+				emitMovRegMemRbp(&s.Code, RAX, offset)
+				emitAddRegImm32(&s.Code, RAX, 8)
+				return nil
+			}
 			if s.InOutVariables[e.Value] {
 				emitMovRegMemRbp(&s.Code, RAX, offset)
 				return nil
@@ -763,6 +769,11 @@ func (s *EmitState) emitAddressOf(expr ast.Expression) error {
 		// value evaluation and loses one level of indirection.
 		if offset, ok := s.resolveLocal(e.Value); ok {
 			s.noteMem(IRLoadBorrow, e.Value, offset)
+			if loc := s.localByName(e.Value); loc != nil && loc.Cell {
+				emitMovRegMemRbp(&s.Code, RAX, offset)
+				emitAddRegImm32(&s.Code, RAX, 8)
+				return nil
+			}
 			if s.InOutVariables[e.Value] {
 				emitMovRegMemRbp(&s.Code, RAX, offset)
 				return nil

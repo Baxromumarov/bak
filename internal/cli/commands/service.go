@@ -27,4 +27,5 @@ type Service interface {
 	Doctor(root string, ctx *cli.Context) error
 	Explain(opts ExplainOptions, ctx *cli.Context) error
 	REPL(ctx *cli.Context) error
+	Fetch(ctx *cli.Context) error
 }

@@ -27,6 +27,9 @@ func (s *EmitState) emitRuntimeStubs() {
 	s.emitRuntimeCString()
 	s.emitRuntimeReadFile()
 	s.emitRuntimeStringConcat()
+	s.emitRuntimeUTF8()
+	s.emitRuntimeUTF8Normalize()
+	s.emitRuntimeDeferPush()
 	s.emitRuntimePrintFloat()
 	s.emitRuntimeCheckPerm()
 	if s.TraceEnabled {

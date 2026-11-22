@@ -17,6 +17,7 @@ import (
 	"github.com/baxromumarov/bak/internal/pipeline"
 	"github.com/baxromumarov/bak/internal/runner"
 	internaltest "github.com/baxromumarov/bak/internal/test"
+	"github.com/baxromumarov/bak/pkg/packages"
 	"github.com/baxromumarov/bak/pkg/strfmt"
 )
 
@@ -121,6 +122,21 @@ func (s *commandService) Explain(opts commandpkg.ExplainOptions, _ *cli.Context)
 	if ok := diagnostics.ExplainCode(s.stdout, opts.Code); !ok {
 		return fmt.Errorf("unknown diagnostic code: %s", opts.Code)
 	}
+	return nil
+}
+
+func (s *commandService) Fetch(ctx *cli.Context) error {
+	root := ctx.Project
+	if root == "" {
+		root = packages.FindProjectRoot(ctx.WorkingDir)
+	}
+	if !packages.HasManifest(root) {
+		return errors.New("bak.mod not found")
+	}
+	if err := packages.Fetch(root, ctx.CacheDir); err != nil {
+		return err
+	}
+	_, _ = strfmt.Fprintln(s.stdout, "Fetched ", root)
 	return nil
 }
 

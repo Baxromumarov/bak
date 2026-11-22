@@ -75,6 +75,26 @@ func TestFormatTryExpression(t *testing.T) {
 	}
 }
 
+func TestFormatMatchExpressionRoundTrips(t *testing.T) {
+	input := "// bak:language 0.2\npackage main\nfunc take(value: Result<string, string>)->(string){return match value{Ok(text)->text Err(reason)->reason}}"
+	want := "// bak:language 0.2\npackage main\n\nfunc take(value: Result<string, string>) -> (string) {\n    return match value {\n        Ok(text) -> text\n        Err(reason) -> reason\n    }\n}\n"
+
+	first, errs := Format(input)
+	if len(errs) > 0 {
+		t.Fatalf("unexpected parse errors: %v", errs)
+	}
+	if first != want {
+		t.Fatalf("match formatting mismatch\nwant:\n%s\ngot:\n%s", want, first)
+	}
+	second, errs := Format(first)
+	if len(errs) > 0 {
+		t.Fatalf("formatted match should parse again: %v\n%s", errs, first)
+	}
+	if second != first {
+		t.Fatalf("match formatting is not idempotent\nfirst:\n%s\nsecond:\n%s", first, second)
+	}
+}
+
 func TestFormatPostfixUnwrapExpression(t *testing.T) {
 	input := "package main\nfunc work()->(Result<int, string>){var x:int=load()?\nreturn Ok(x)}"
 	want := "package main\n\nfunc work() -> (Result<int, string>) {\n    var x: int = load()?\n\n    return Ok(x)\n}\n"

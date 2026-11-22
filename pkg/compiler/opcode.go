@@ -132,6 +132,12 @@ const (
 
 	// FString
 	OP_FSTRING // Pop N elements (arg: byte), convert to strings, and concatenate them
+
+	// Defer bodies compiled into the enclosing function. The operand of
+	// OP_DEFER_BLOCK is a signed 16-bit distance to the body, matching OP_JMP.
+	// OP_DEFER_END finishes that body and resumes the enclosing unwind.
+	OP_DEFER_BLOCK
+	OP_DEFER_END
 )
 
 // OpcodeNames maps opcodes to their string names for debugging.
@@ -220,6 +226,8 @@ var OpcodeNames = map[Opcode]string{
 	OP_IMPORT:          "OP_IMPORT",
 	OP_UNWRAP:          "OP_UNWRAP",
 	OP_FSTRING:         "OP_FSTRING",
+	OP_DEFER_BLOCK:     "OP_DEFER_BLOCK",
+	OP_DEFER_END:       "OP_DEFER_END",
 }
 
 func (o Opcode) String() string {

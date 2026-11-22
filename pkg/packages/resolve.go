@@ -56,10 +56,24 @@ func ResolveImportPathDetailedFromRoot(importPath, fromPath, rootPath string) Im
 	baseDir := importBaseDir(fromPath)
 	projectRoot := explicitProjectRoot(rootPath)
 	if projectRoot == "" {
+		projectRoot = explicitProjectRoot(CurrentMode().Project)
+	}
+	if projectRoot == "" {
 		projectRoot = findProjectRoot(baseDir)
 	}
 	if projectRoot == "" {
 		projectRoot = findProjectRoot(cwd)
+	}
+
+	if !isRelativeImport(importPath) && !strings.HasSuffix(importPath, fileExtn) && !strings.Contains(importPath, "/") {
+		if resolution, handled := resolveProjectModule(importPath, projectRoot); handled {
+			result.Resolved = resolution.Resolved
+			result.Hint = resolution.Hint
+			for _, tried := range resolution.Tried {
+				result.addTried(tried)
+			}
+			return result
+		}
 	}
 
 	if resolved := resolveCandidates(&result, candidates, resolutionBases(importPath, projectRoot, baseDir, cwd)); resolved != "" {
@@ -281,9 +295,15 @@ func findProjectRoot(start string) string {
 		current = start
 	}
 
+	goRoot := ""
 	for {
-		if _, err := os.Stat(filepath.Join(current, "go.mod")); err == nil {
+		if _, err := os.Stat(filepath.Join(current, "bak.mod")); err == nil {
 			return current
+		}
+		if goRoot == "" {
+			if _, err := os.Stat(filepath.Join(current, "go.mod")); err == nil {
+				goRoot = current
+			}
 		}
 		parent := filepath.Dir(current)
 		if parent == current {
@@ -292,5 +312,10 @@ func findProjectRoot(start string) string {
 		current = parent
 	}
 
-	return ""
+	return goRoot
+}
+
+// FindProjectRoot reports the nearest directory with bak.mod, or else go.mod.
+func FindProjectRoot(start string) string {
+	return findProjectRoot(start)
 }

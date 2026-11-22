@@ -220,6 +220,28 @@ func (s *EmitState) emitPrintValue(arg ast.Expression) error {
 	if s.isRefExpression(arg) {
 		s.emitDerefBorrow()
 	}
+	if s.checkedExpressionType(arg) == "bool" {
+		emitTestRegReg(&s.Code, RAX, RAX)
+		falseJump := emitJccRel32(&s.Code, 0x84)
+		s.emitPrintStringLiteral("true")
+		done := emitJmpRel32(&s.Code, 0)
+		patchRel32(&s.Code, falseJump, len(s.Code))
+		s.emitPrintStringLiteral("false")
+		patchRel32(&s.Code, done, len(s.Code))
+		return nil
+	}
+	if s.isCharExpression(arg) {
+		emitSubRspImm8(&s.Code, 8)
+		emitMovRegReg(&s.Code, RDI, RAX)
+		emitMovRegReg(&s.Code, RSI, RSP)
+		s.emitCallNamed("__rt_utf8_encode")
+		emitMovRegReg(&s.Code, RDX, RAX)
+		emitMovRegImm32(&s.Code, RDI, 1)
+		emitMovRegImm32(&s.Code, RAX, 1)
+		emitSyscall(&s.Code)
+		emitAddRspImm8(&s.Code, 8)
+		return nil
+	}
 	emitMovRegReg(&s.Code, RDI, RAX)
 
 	target := "__rt_print_int"
@@ -327,6 +349,10 @@ func (s *EmitState) emitBuiltinLen(e *ast.CallExpression) error {
 	// If argument is a reference (&Vec, &string, etc.), dereference first
 	if s.isRefExpression(e.Arguments[0]) {
 		s.emitDerefBorrow()
+	}
+	if s.isStringExpression(e.Arguments[0]) {
+		s.emitRuneLength()
+		return nil
 	}
 	// For strings: header is {ptr:8, len:8}, len is at offset 8
 	// For vecs: header is {ptr:8, len:8, cap:8}, len is at offset 8
@@ -549,7 +575,7 @@ func (s *EmitState) emitMethodCall(e *ast.MethodCallExpression) error {
 		}
 		return s.emitVecGet(obj, e.Arguments[0])
 	case "bytes", "chars":
-		return s.emitStringBytes(obj)
+		return s.emitStringElements(obj, method == "chars")
 	case "isEmpty":
 		return s.emitIsEmpty(obj)
 	case "contains":
@@ -1322,9 +1348,11 @@ func (s *EmitState) emitIndex(e *ast.IndexExpression) error {
 
 	emitPopReg(&s.Code, RDX) // rdx = index
 
-	// String indexing: load a single byte (no *8 scaling)
+	// String indexes count Unicode code points.
 	if s.isStringExpression(e.Left) {
-		emitMovzxRaxMem8BaseIdx(&s.Code, R11, RDX)
+		emitMovRegReg(&s.Code, RDI, RAX)
+		emitMovRegReg(&s.Code, RSI, RDX)
+		s.emitCallNamed("__rt_string_rune")
 		return nil
 	}
 
@@ -1453,12 +1481,14 @@ func (s *EmitState) emitUnwrapExpression(e *ast.UnwrapExpression) error {
 
 		// None path: propagate by returning the Option struct
 		emitPopReg(&s.Code, RAX) // RAX = original struct pointer
-		if err := s.emitDeferredBodies(); err != nil {
-			return err
+		if !s.jumpToDeferExit(deferExitPropagate) {
+			if err := s.emitDeferredBodies(); err != nil {
+				return err
+			}
+			emitMovRegReg(&s.Code, RSP, RBP)
+			emitPopReg(&s.Code, RBP)
+			emitRet(&s.Code)
 		}
-		emitMovRegReg(&s.Code, RSP, RBP)
-		emitPopReg(&s.Code, RBP)
-		emitRet(&s.Code)
 
 		// ok_path: unwrap Some payload
 		patchU32(s.Code, jneOk+2, uint32(len(s.Code)-(jneOk+6)))
@@ -1471,12 +1501,14 @@ func (s *EmitState) emitUnwrapExpression(e *ast.UnwrapExpression) error {
 
 		// Err path: propagate by returning the Result struct
 		emitPopReg(&s.Code, RAX) // RAX = original struct pointer
-		if err := s.emitDeferredBodies(); err != nil {
-			return err
+		if !s.jumpToDeferExit(deferExitPropagate) {
+			if err := s.emitDeferredBodies(); err != nil {
+				return err
+			}
+			emitMovRegReg(&s.Code, RSP, RBP)
+			emitPopReg(&s.Code, RBP)
+			emitRet(&s.Code)
 		}
-		emitMovRegReg(&s.Code, RSP, RBP)
-		emitPopReg(&s.Code, RBP)
-		emitRet(&s.Code)
 
 		// ok_path: unwrap Ok payload
 		patchU32(s.Code, jeOk+2, uint32(len(s.Code)-(jeOk+6)))
@@ -2078,7 +2110,11 @@ func (s *EmitState) emitLen(obj ast.Expression) error {
 	if s.isRefExpression(obj) {
 		s.emitDerefBorrow()
 	}
-	// For both Vec and string, len is at offset 8
+	if s.isStringExpression(obj) {
+		s.emitRuneLength()
+		return nil
+	}
+	// Vector length counts elements.
 	s.emitLoadValueAt(8)
 	return nil
 }
@@ -2369,51 +2405,35 @@ func (s *EmitState) emitStringGet(obj ast.Expression, index ast.Expression) erro
 	if err := s.emitExpression(index); err != nil {
 		return err
 	}
-	emitPushReg(&s.Code, RAX) // save index
-
+	emitPushReg(&s.Code, RAX)
 	if err := s.emitExpression(obj); err != nil {
 		return err
 	}
 	if s.isRefExpression(obj) {
 		s.emitDerefBorrow()
 	}
-	emitMovRegReg(&s.Code, R11, RAX) // string header
-	emitPopReg(&s.Code, R13)         // index
-
-	// len = string.len (safe load: invalid pointers become 0)
-	emitMovRegReg(&s.Code, RAX, R11)
-	s.emitLoadValueAt(8)
-	emitMovRegReg(&s.Code, R10, RAX)
-
-	emitCmpRegImm32(&s.Code, R13, 0)
-	jlErrNeg := len(s.Code)
-	s.Code = append(s.Code, 0x0F, 0x8C, 0, 0, 0, 0) // jl err
-
-	emitCmpRegReg(&s.Code, R13, R10)
-	jlInBounds := len(s.Code)
-	s.Code = append(s.Code, 0x0F, 0x8C, 0, 0, 0, 0) // jl inBounds
-
-	errPos := len(s.Code)
+	emitMovRegReg(&s.Code, RDI, RAX)
+	emitPopReg(&s.Code, RSI)
+	s.emitCallNamed("__rt_string_rune")
+	emitCmpRegImm32(&s.Code, RAX, -1)
+	valid := emitJccRel32(&s.Code, 0x85)
 	if err := s.emitResultErrStr("index out of bounds"); err != nil {
 		return err
 	}
-	jmpDone := emitJmpRel32(&s.Code, 0)
-
-	inBoundsPos := len(s.Code)
-	patchRel32(&s.Code, jlErrNeg+2, errPos)
-	patchRel32(&s.Code, jlInBounds+2, inBoundsPos)
-
-	emitMovRegReg(&s.Code, RAX, R11)
-	s.emitLoadValueAt(0) // string data ptr
-	emitMovRegReg(&s.Code, R12, RAX)
-	emitMovzxRaxMem8BaseIdx(&s.Code, R12, R13)
+	done := emitJmpRel32(&s.Code, 0)
+	patchRel32(&s.Code, valid, len(s.Code))
 	if err := s.emitResultOkFromRax(); err != nil {
 		return err
 	}
-
-	donePos := len(s.Code)
-	patchRel32(&s.Code, jmpDone, donePos)
+	patchRel32(&s.Code, done, len(s.Code))
 	return nil
+}
+
+func (s *EmitState) emitRuneLength() {
+	emitMovRegReg(&s.Code, RDI, RAX)
+	emitMovRegImm32(&s.Code, RSI, -1)
+	s.emitCallNamed("__rt_string_rune")
+	emitMovRegReg(&s.Code, RAX, RCX)
 }
 
 // emitIsEmpty implements obj.isEmpty()

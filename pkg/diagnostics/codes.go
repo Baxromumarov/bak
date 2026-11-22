@@ -76,7 +76,8 @@ const (
 	ErrTypeMismatch    DiagnosticCode = "E0300"
 	ErrUnknownType     DiagnosticCode = "E0301"
 	ErrGenericMismatch DiagnosticCode = "E0302"
-	ErrVecSizeMismatch DiagnosticCode = "E0303"
+	ErrVecSizeMismatch     DiagnosticCode = "E0303"
+	ErrMatchNotExhaustive DiagnosticCode = "E0310"
 
 	// Function errors (E04xx)
 	ErrArgumentCount     DiagnosticCode = "E0400"
