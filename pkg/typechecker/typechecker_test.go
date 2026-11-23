@@ -1081,6 +1081,18 @@ func main() -> (void) {
 `, "cannot call push on fixed-size")
 }
 
+func TestCheck_VecClearAndReverseReturnVoid(t *testing.T) {
+	expectNoErrors(t, `
+package main
+func main() -> (void) {
+    mut var values: Vec<int, _> = Vec.from([1, 2, 3])
+    values.reverse()
+    values.clear()
+    println(values.isEmpty())
+}
+`)
+}
+
 func TestCheck_SnakeCaseVecMethodRejected(t *testing.T) {
 	expectError(t, `
 package main

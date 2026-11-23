@@ -559,6 +559,7 @@ var vecMethodCandidates = []string{
 	"join",
 	"slice",
 	"toVec",
+	"clear",
 	"reverse",
 	"set",
 	"new",

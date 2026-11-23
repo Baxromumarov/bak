@@ -221,7 +221,7 @@ func (tc *TypeChecker) checkVecMethodCall(mc *ast.MethodCallExpression, vecType 
 		return &ast.SimpleType{Name: "bool"}
 	case "join":
 		return &ast.SimpleType{Name: "string"}
-	case "slice", "toVec", "reverse":
+	case "slice", "toVec":
 		// Returns Vec<T, _> (dynamic)
 		if elemType != nil {
 			return &ast.GenericType{
@@ -233,6 +233,8 @@ func (tc *TypeChecker) checkVecMethodCall(mc *ast.MethodCallExpression, vecType 
 			}
 		}
 		return &ast.GenericType{Name: "Vec"}
+	case "clear", "reverse":
+		return &ast.VoidType{}
 	case "set":
 		return tc.checkVecSet(mc, elemType, varName, callPos)
 	case "new", "withCap":
