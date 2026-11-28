@@ -1,0 +1,292 @@
+package main
+
+import vec "std/collections/vec"
+
+func equalInt(left: &int, right: &int) -> (bool) {
+    return *left == *right
+}
+
+func compareInt(left: &int, right: &int) -> (int) {
+    if *left < *right {
+        return -1
+    }
+
+    if *left > *right {
+        return 1
+    }
+
+    return 0
+}
+
+func double(value: &int) -> (int) {
+    return *value * 2
+}
+
+func isEven(value: &int) -> (bool) {
+    return *value % 2 == 0
+}
+
+func isPositive(value: &int) -> (bool) {
+    return *value > 0
+}
+
+func add(total: int, value: &int) -> (int) {
+    return total + *value
+}
+
+func main() -> (void) {
+    // Construction, capacity, push, indexed access, and iteration.
+    mut var values: Vec<int, _> = Vec.withCap(2)
+
+    values.push(3)
+    values.push(1)
+    values.push(2)
+    println(
+        "values",
+        values.join(","),
+    )
+    println(
+        "len",
+        values.len(),
+        "cap",
+        values.cap(),
+        "empty",
+        values.isEmpty(),
+    )
+    println(
+        "index",
+        values[0],
+        "first",
+        values.first().unwrap(),
+        "last",
+        values.last().unwrap(),
+    )
+    println(
+        "get",
+        values.get(1).unwrap(),
+        "contains",
+        values.contains(2),
+        values.contains(9),
+    )
+    // In-place methods: reverse, pop, remove, swap, resize, and clear.
+    values.reverse()
+    println(
+        "reversed in place",
+        values.join(","),
+    )
+    println(
+        "pop",
+        values.pop().unwrap(),
+    )
+    println(
+        "remove",
+        values.remove(0).unwrap(),
+    )
+    values.push(4)
+    values.push(5)
+    vec.swap(
+        &mut values,
+        0,
+        2,
+    )
+    vec.resize(
+        &mut values,
+        5,
+        9,
+    )
+    println(
+        "swapped and grown",
+        values.join(","),
+    )
+    vec.resize(
+        &mut values,
+        3,
+        0,
+    )
+    println(
+        "shrunk",
+        values.join(","),
+    )
+
+    // Copy construction and the borrowed utility functions.
+    var numbers: Vec<int, _> = Vec.from([
+        1,
+        2,
+        2,
+        3,
+        4,
+        5,
+    ])
+
+    println(
+        "indexOf",
+        vec.indexOf(
+            &numbers,
+            3,
+            equalInt,
+        ),
+    )
+    println(
+        "sum",
+        vec.sum(&numbers),
+        "product",
+        vec.product(&numbers),
+    )
+    println(
+        "min",
+        vec.minBy(
+            &numbers,
+            compareInt,
+        ).unwrap(),
+    )
+    println(
+        "max",
+        vec.maxBy(
+            &numbers,
+            compareInt,
+        ).unwrap(),
+    )
+    println(
+        "map",
+        vec.mapBy(
+            &numbers,
+            double,
+        ).join(","),
+    )
+    println(
+        "filter",
+        vec.filterBy(
+            &numbers,
+            isEven,
+        ).join(","),
+    )
+    println(
+        "reduce",
+        vec.reduceBy(
+            &numbers,
+            0,
+            add,
+        ),
+    )
+    println(
+        "any/all",
+        vec.anyBy(
+            &numbers,
+            isEven,
+        ),
+        vec.allBy(
+            &numbers,
+            isPositive,
+        ),
+    )
+    println(
+        "find",
+        vec.findBy(
+            &numbers,
+            isEven,
+        ).unwrap(),
+    )
+    println(
+        "find indexes",
+        vec.findIndex(
+            &numbers,
+            isEven,
+        ),
+        vec.findLast(
+            &numbers,
+            isEven,
+        ).unwrap(),
+        vec.findLastIndex(
+            &numbers,
+            isEven,
+        ),
+    )
+
+    // Sequence-producing helpers.
+    var filled: Vec<int, _> = vec.fill(
+        7,
+        3,
+    )
+    var ranged: Vec<int, _> = vec.range(
+        1,
+        7,
+    )
+    var chunks: Vec<Vec<int, _>, _> = vec.chunk(
+        &ranged,
+        2,
+    )
+    var windows: Vec<Vec<int, _>, _> = vec.window(
+        &ranged,
+        3,
+    )
+
+    println(
+        "fill",
+        filled.join(","),
+        "range",
+        ranged.join(","),
+    )
+    println(
+        "chunks",
+        chunks.len(),
+        "windows",
+        windows.len(),
+        "flatten",
+        vec.flatten(&chunks).join(","),
+    )
+    println(
+        "dedup",
+        vec.dedup(&numbers).join(","),
+    )
+    println(
+        "search/sorted",
+        vec.binarySearch(
+            &ranged,
+            4,
+        ),
+        vec.isSorted(&ranged),
+    )
+    println(
+        "take",
+        vec.take(
+            &ranged,
+            3,
+        ).join(","),
+        "skip",
+        vec.skip(
+            &ranged,
+            3,
+        ).join(","),
+    )
+    println(
+        "reversed copy",
+        vec.reversed(&ranged).join(","),
+    )
+
+    var copied: Vec<int, _> = vec.clone(&ranged)
+
+    println(
+        "equal/clone",
+        vec.equal(
+            &ranged,
+            &copied,
+        ),
+        copied.join(","),
+    )
+
+    var decimals: Vec<float64, _> = Vec.from([1.5, 2.0, 3.0])
+
+    println(
+        "float sum/product",
+        vec.sumFloat(&decimals),
+        vec.productFloat(&decimals),
+    )
+    values.clear()
+    println(
+        "cleared",
+        values.len(),
+        values.isEmpty(),
+    )
+
+    return void
+}
